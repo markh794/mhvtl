@@ -2116,6 +2116,23 @@ static int processMessageQ(struct q_msg *msg, uint8_t *sam_stat) {
 			lu_ssc.delay_position = 0;
 		MHVTL_DBG(2, "Setting delay_position to %d", lu_ssc.delay_position);
 	}
+	if (!strncmp(msg->text, "inject", 6)) {
+		char	 type[32];
+		uint64_t after_bytes;
+
+		if (sscanf(msg->text, "inject %31s %" SCNu64, type, &after_bytes) != 2) {
+			MHVTL_LOG("Invalid inject command: %s", msg->text);
+		} else if (!strcmp(type, "read_error")) {
+			inject_read_error(after_bytes);
+			MHVTL_LOG("Injecting a read error after %" PRIu64 " bytes", after_bytes);
+		} else if (!strcmp(type, "bad_data")) {
+			inject_bad_data(after_bytes);
+			MHVTL_LOG("Injecting bad data after %" PRIu64 " bytes", after_bytes);
+		} else {
+			MHVTL_LOG("Unknown inject type: %s", type);
+		}
+	}
+
 	if (!strncmp(msg->text, "debug", 5)) {
 		if (debug > 4) {
 			debug = 1;
