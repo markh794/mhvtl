@@ -166,6 +166,38 @@ void test_params_append_only(void) {
 	}
 }
 
+void test_params_inject(void) {
+	struct { int argc; char *argv[6]; } valid[] = {
+		{5, {"vtlcmd", "10", "inject", "read_error", "1048576"}},
+		{5, {"vtlcmd", "10", "inject", "write_error", "0"}},
+		{5, {"vtlcmd", "10", "inject", "bad_data", "4096"}},
+		{6, {"vtlcmd", "10", "inject", "hard", "read_error", "1"}},
+		{6, {"vtlcmd", "10", "inject", "soft", "read_error", "1"}},
+		{6, {"vtlcmd", "10", "inject", "hard", "write_error", "1"}},
+		{6, {"vtlcmd", "10", "inject", "soft", "write_error", "1"}},
+	};
+	struct { int argc; char *argv[6]; } invalid[] = {
+		{3, {"vtlcmd", "10", "inject"}},
+		{4, {"vtlcmd", "10", "inject", "read_error"}},
+		{5, {"vtlcmd", "10", "inject", "read_error", "many"}},
+		{5, {"vtlcmd", "10", "inject", "bogus_error", "1"}},
+		{5, {"vtlcmd", "10", "inject", "soft", "read_error"}},
+		{6, {"vtlcmd", "10", "inject", "medium", "read_error", "1"}},
+		{6, {"vtlcmd", "10", "inject", "soft", "bad_data", "1"}},
+		{6, {"vtlcmd", "10", "inject", "soft", "write_error", "x"}},
+	};
+
+	for (size_t i = 0; i < sizeof(valid) / sizeof(valid[0]); i++) {
+		const char *err = Check_Params(valid[i].argc, valid[i].argv);
+		TEST_CHECK(err == NULL);
+		TEST_MSG("valid case %zu rejected: %s", i, err ? err : "(null)");
+	}
+	for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++) {
+		TEST_CHECK(Check_Params(invalid[i].argc, invalid[i].argv) != NULL);
+		TEST_MSG("invalid case %zu accepted", i);
+	}
+}
+
 void test_params_library_commands(void) {
 	struct { int argc; char *argv[6]; } cases[] = {
 		{4, {"vtlcmd", "10", "add", "slot"}},
@@ -298,6 +330,8 @@ void test_devcmd_drive_valid(void) {
 		"delay position 1 ",
 		"delay thread 4 ",
 		"Delay Load 10 ",
+		"inject read_error 1 ",
+		"inject soft write_error 1 ",
 	};
 
 	for (size_t i = 0; i < sizeof(valid) / sizeof(valid[0]); i++) {
@@ -394,6 +428,7 @@ TEST_LIST = {
 	{"params_compression", test_params_compression},
 	{"params_delay", test_params_delay},
 	{"params_append_only", test_params_append_only},
+	{"params_inject", test_params_inject},
 	{"params_library_commands", test_params_library_commands},
 	{"params_empty_map_extra_args", test_params_empty_map_extra_args},
 	{"params_unknown_command", test_params_unknown_command},

@@ -305,6 +305,17 @@ void ssc_personality_module_register(struct ssc_personality_template *pm);
 int readBlock(uint8_t *buf, uint32_t request_sz, int sili, int lbp, uint8_t *sam_stat);
 int writeBlock(struct scsi_cmd *cmd, uint32_t request_sz, uint32_t src_offset);
 
+/* Severity of an injected read or write error ("vtlcmd <drive> inject") */
+enum inject_severity {
+	INJECT_NONE,
+	INJECT_HARD, /* MEDIUM ERROR: the block is lost */
+	INJECT_SOFT, /* RECOVERED ERROR: the block gets through */
+};
+
+void inject_read_error(uint64_t after_bytes, enum inject_severity severity);
+void inject_write_error(uint64_t after_bytes, enum inject_severity severity);
+void inject_bad_data(uint64_t after_bytes);
+
 void	gcm_init(int encrypt);
 void	gcm_forget_keys(void);
 int		block_key_matches(const struct encryption *key);
