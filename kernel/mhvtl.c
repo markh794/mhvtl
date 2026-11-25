@@ -118,6 +118,12 @@ static const char  mhvtl_driver_name[] = "mhvtl";
 #define SCSI_MAX_SG_CHAIN_SEGMENTS SG_ALL
 #endif
 
+/* Kernels before 4.6 lack SG_MAX_SEGMENTS (linux/scatterlist.h) but still
+ * define SCSI_MAX_SG_CHAIN_SEGMENTS */
+#ifndef SG_MAX_SEGMENTS
+#define SG_MAX_SEGMENTS SCSI_MAX_SG_CHAIN_SEGMENTS
+#endif
+
 #define TIMEOUT_FOR_USER_DAEMON 50000
 
 /* Default values for driver parameters */
@@ -195,6 +201,7 @@ static int mhvtl_add_host = DEF_NUM_HOST;
 static int mhvtl_max_luns = DEF_MAX_LUNS;
 static int mhvtl_num_tgts = DEF_NUM_TGTS; /* targets per host */
 static int mhvtl_opts	  = DEF_OPTS;
+static int mhvtl_sg_tablesize = SCSI_MAX_SG_CHAIN_SEGMENTS;
 
 static int mhvtl_cmnd_count = 0;
 
@@ -1397,6 +1404,7 @@ static int mhvtl_add_device(unsigned int minor, struct mhvtl_ctl *ctl) {
  * Sysfs parameters defined explicitly below.
  */
 module_param_named(opts, mhvtl_opts, int, 0); /* perm=0644 */
+module_param_named(sg_tablesize, mhvtl_sg_tablesize, int, 0444);
 
 MODULE_AUTHOR("Eric Youngdale + Douglas Gilbert + Mark Harvey");
 MODULE_DESCRIPTION("SCSI vtl adapter driver");
@@ -1404,6 +1412,9 @@ MODULE_LICENSE("GPL");
 MODULE_VERSION(MHVTL_VERSION);
 
 MODULE_PARM_DESC(opts, "1->noise, 2->medium_error, 4->...");
+MODULE_PARM_DESC(sg_tablesize, "maximum scatter-gather segments per command; "
+				 "with 4 KiB pages, 256 allows 1 MiB tape blocks; "
+				 "clamped to [1, SG_MAX_SEGMENTS]");
 
 static char mhvtl_parm_info[256];
 
@@ -1510,7 +1521,21 @@ static void do_remove_driverfs_files(void) {
 }
 
 static int __init mhvtl_init(void) {
+	/* Scsi_Host.sg_tablesize is an unsigned short, so an unchecked value
+	 * would truncate; __scsi_init_queue() also expects it within
+	 * SG_MAX_SEGMENTS */
+	int sg_cap = min_t(int, SG_MAX_SEGMENTS, USHRT_MAX);
 	int ret;
+
+	if (mhvtl_sg_tablesize < 1) {
+		pr_warn("sg_tablesize %d invalid, using default %d\n",
+			mhvtl_sg_tablesize, SCSI_MAX_SG_CHAIN_SEGMENTS);
+		mhvtl_sg_tablesize = SCSI_MAX_SG_CHAIN_SEGMENTS;
+	} else if (mhvtl_sg_tablesize > sg_cap) {
+		pr_warn("sg_tablesize %d too large, clamping to %d\n",
+			mhvtl_sg_tablesize, sg_cap);
+		mhvtl_sg_tablesize = sg_cap;
+	}
 
 	memset(&devp, 0, sizeof(devp));
 
@@ -1733,6 +1758,7 @@ static int mhvtl_driver_probe(struct device *dev) {
 	}
 
 	mhvtl_hba->shost							= hpnt;
+	hpnt->sg_tablesize							= mhvtl_sg_tablesize;
 	*((struct mhvtl_hba_info **)hpnt->hostdata) = mhvtl_hba;
 	if ((hpnt->this_id >= 0) && (mhvtl_num_tgts > hpnt->this_id))
 		hpnt->max_id = mhvtl_num_tgts + 1;
