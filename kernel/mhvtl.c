@@ -1504,7 +1504,7 @@ static ssize_t add_lu_store(struct device_driver *ddp,
 
 	if (strncmp(buf, "add", 3)) {
 		pr_err("Invalid command: %s\n", buf);
-		return count;
+		return -EIO;
 	}
 
 	/* Parse past the verb: an unbounded %s here would overflow whatever
@@ -1515,13 +1515,13 @@ static ssize_t add_lu_store(struct device_driver *ddp,
 					&minor, &ctl.channel, &ctl.id, &ctl.lun);
 	if (retval != 4) {
 		pr_err("Invalid command: %s\n", buf);
-		return count;
+		return -EIO;
 	}
 
 	if (minor >= DEF_MAX_MINOR_NO) {
 		pr_err("Minor number %u out of range [0..%d]\n",
 			   minor, DEF_MAX_MINOR_NO - 1);
-		return count;
+		return -EIO;
 	}
 
 	pr_debug("Calling 'mhvtl_add_device(minor: %u,"
@@ -1530,7 +1530,7 @@ static ssize_t add_lu_store(struct device_driver *ddp,
 
 	retval = mhvtl_add_device(minor, &ctl);
 
-	return count;
+	return (retval < 0) ? retval : count;
 }
 
 #ifdef DRIVER_ATTR
