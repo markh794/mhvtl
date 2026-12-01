@@ -4,6 +4,7 @@
  * and apply / remove / status against a plain directory standing in for
  * /sys/kernel/config/target.
  */
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -68,7 +69,7 @@ static int plan(const char *s, struct fab_conf *c, char *err, size_t len)
 #define W30 BASE ".lib30"
 
 static struct fab_conf conf;
-static char err[512];
+static char err[4096];
 
 void test_parse_full(void)
 {
@@ -506,7 +507,9 @@ void test_apply_lun_moves_backstore(void)
 	/* Marks the mapped LUN group, so its rebuild can be seen */
 	touch("iscsi/%s/tpgt_1/acls/%s/lun_1/marker", W10, I1);
 
-	/* Drives 11 and 12 swap Slot values in device.conf */
+	/* Drives 11 and 12 swap Slot values in device.conf. The fake
+	 * backstores have no pr/ directory, as with a kernel without one:
+	 * no registrations, so the move goes ahead */
 	strcpy(tmp, conf.targets[0].luns[1].backstore);
 	strcpy(conf.targets[0].luns[1].backstore, conf.targets[0].luns[2].backstore);
 	strcpy(conf.targets[0].luns[2].backstore, tmp);
@@ -522,6 +525,235 @@ void test_apply_lun_moves_backstore(void)
 	TEST_CHECK(links_to("iscsi/%s/tpgt_1/acls/%s/lun_1/lun", W10, I1, "lun_1"));
 	TEST_CHECK(links_to("iscsi/%s/tpgt_1/acls/%s/lun_2/lun", W10, I2, "lun_2"));
 	TEST_CHECK(fab_remove(&fabric_iscsi, &conf) == 0);
+	fake_teardown();
+}
+
+/* One line of LIO's pr/res_pr_registered_i_pts */
+#define REG(node) node ",i,0x00023d000001 Key: 0x0000000000000001 PRgen: 0x00000001"
+#define REG_I1	REG("iSCSI Node: " I1)
+#define REG_I2	REG("iSCSI Node: " I2)
+
+/* LIO's pr/res_pr_registered_i_pts of backstore bs */
+static void write_pr(const char *bs, const char *regs)
+{
+	char	p[1024];
+	FILE	*fp;
+
+	snprintf(p, sizeof(p), "%s/core/user_0/%s/pr", cfs_root, bs);
+	mkdir(p, 0755);
+	snprintf(p, sizeof(p), "%s/core/user_0/%s/pr/res_pr_registered_i_pts",
+		 cfs_root, bs);
+	fp = fopen(p, "w");
+	TEST_ASSERT(fp != NULL);
+	fprintf(fp, "SPC-3 PR Registrations:\n%s\n", regs);
+	fclose(fp);
+}
+
+/* Drives 11 and 12 swap Slot values in device.conf */
+static void swap_slots(void)
+{
+	char tmp[FAB_BS_MAX];
+
+	strcpy(tmp, conf.targets[0].luns[1].backstore);
+	strcpy(conf.targets[0].luns[1].backstore, conf.targets[0].luns[2].backstore);
+	strcpy(conf.targets[0].luns[2].backstore, tmp);
+}
+
+/* fab_apply() with its stderr in out */
+static int apply_stderr(char *out, size_t len)
+{
+	char	p[512];
+	FILE	*fp;
+	int	saved, fd, r;
+	size_t	n;
+
+	snprintf(p, sizeof(p), "%s/stderr", root);
+	fflush(stderr);
+	saved = dup(2);
+	fd = open(p, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+	TEST_ASSERT(saved >= 0 && fd >= 0);
+	dup2(fd, 2);
+	close(fd);
+	r = fab_apply(&fabric_iscsi, &conf, err, sizeof(err));
+	fflush(stderr);
+	dup2(saved, 2);
+	close(saved);
+	fp = fopen(p, "r");
+	TEST_ASSERT(fp != NULL);
+	n = fread(out, 1, len - 1, fp);
+	out[n] = '\0';
+	fclose(fp);
+	return r;
+}
+
+/* Apply CONF_TWO, and mark the mapped LUN groups to see them rebuilt */
+static void pr_setup(void)
+{
+	fake_setup();
+	TEST_ASSERT(plan(CONF_TWO, &conf, err, sizeof(err)) == 0);
+	TEST_ASSERT(fab_apply(&fabric_iscsi, &conf, err, sizeof(err)) == 0);
+	touch("iscsi/%s/tpgt_1/acls/%s/lun_1/marker", W10, I1);
+	touch("iscsi/%s/tpgt_1/acls/%s/lun_2/marker", W10, I1);
+}
+
+void test_apply_pr_slot_swap(void)
+{
+	char out[4096];
+
+	pr_setup();
+	/* No registrations: the move goes ahead */
+	write_pr("tape11", "None");
+	write_pr("tape12", "None");
+	swap_slots();
+	TEST_ASSERT_(fab_apply(&fabric_iscsi, &conf, err, sizeof(err)) == 0,
+		     "%s", err);
+	TEST_CHECK(links_to("iscsi/%s/tpgt_1/lun/lun_1/tape12%s", W10, "", "tape12"));
+
+	/* Moving back drops registrations on both: refused, every LUN
+	 * named, nothing changed */
+	write_pr("tape12", REG("loopback Node: naa.500140512345678") "\n" REG_I1);
+	write_pr("tape11", REG_I2);
+	touch("iscsi/%s/tpgt_1/acls/%s/lun_1/marker", W10, I1);
+	swap_slots();
+	TEST_CHECK(fab_apply(&fabric_iscsi, &conf, err, sizeof(err)) == -2);
+	TEST_CHECK_(strstr(err, W10 " LUN 1 would drop the persistent reservation registrations on backstore tape12 of: " REG_I1) &&
+		    strstr(err, W10 " LUN 2 would drop the persistent reservation registrations on backstore tape11 of: " REG_I2) &&
+		    !strstr(err, "loopback") && strstr(err, "handler restart") &&
+		    strstr(err, "-f apply"), "error: %s", err);
+	TEST_CHECK(links_to("iscsi/%s/tpgt_1/lun/lun_1/tape12%s", W10, "", "tape12"));
+	TEST_CHECK(links_to("iscsi/%s/tpgt_1/lun/lun_2/tape11%s", W10, "", "tape11"));
+	TEST_CHECK(exists("iscsi/%s/tpgt_1/acls/%s/lun_1/marker", W10, I1));
+
+	/* Forced, it moves and lists what it drops, not the loopback line */
+	fab_force = 1;
+	TEST_CHECK_(apply_stderr(out, sizeof(out)) == 0, "%s", err);
+	fab_force = 0;
+	TEST_CHECK_(strstr(out, "LUN 1: dropping these persistent reservation registrations on backstore tape12: " REG_I1) &&
+		    strstr(out, "LUN 2: dropping") && !strstr(out, "loopback"),
+		    "stderr: %s", out);
+	TEST_CHECK(links_to("iscsi/%s/tpgt_1/lun/lun_1/tape11%s", W10, "", "tape11"));
+	TEST_CHECK(links_to("iscsi/%s/tpgt_1/lun/lun_2/tape12%s", W10, "", "tape12"));
+	TEST_CHECK(!exists("iscsi/%s/tpgt_1/acls/%s/lun_1/marker", W10, I1));
+	TEST_CHECK(links_to("iscsi/%s/tpgt_1/acls/%s/lun_1/lun", W10, I1, "lun_1"));
+	TEST_CHECK(fab_remove(&fabric_iscsi, &conf) == 0);
+	fake_teardown();
+}
+
+void test_apply_pr_move_to_free_lun(void)
+{
+	pr_setup();
+	write_pr("tape11", REG_I1);
+	/* Drive 11 moves from Slot 1 to the free Slot 5 */
+	conf.targets[0].luns[1].lun = 5;
+	TEST_CHECK(fab_apply(&fabric_iscsi, &conf, err, sizeof(err)) == -2);
+	TEST_CHECK_(strstr(err, W10 " LUN 1 would drop") != NULL, "error: %s", err);
+	TEST_CHECK(links_to("iscsi/%s/tpgt_1/lun/lun_1/tape11%s", W10, "", "tape11"));
+	TEST_CHECK(exists("iscsi/%s/tpgt_1/acls/%s/lun_1/marker", W10, I1));
+	TEST_CHECK(!exists("iscsi/%s/tpgt_1/lun/lun_5%s", W10, ""));
+	fake_teardown();
+}
+
+void test_apply_pr_removed_lun(void)
+{
+	pr_setup();
+	write_pr("tape12", REG_I1);
+	/* Drive 12 removed from the library */
+	conf.targets[0].n_luns = 2;
+	TEST_CHECK(fab_apply(&fabric_iscsi, &conf, err, sizeof(err)) == -2);
+	TEST_CHECK_(strstr(err, W10 " LUN 2 would drop") != NULL, "error: %s", err);
+	TEST_CHECK(exists("iscsi/%s/tpgt_1/lun/lun_2/tape12%s", W10, ""));
+	TEST_CHECK(exists("iscsi/%s/tpgt_1/acls/%s/lun_2/marker", W10, I1));
+	fake_teardown();
+}
+
+void test_apply_pr_others_not_protected(void)
+{
+	const char *only10 =
+		"iSCSI:\n"
+		" Portal: 192.0.2.10:3260\n"
+		" Base name: " BASE "\n"
+		"iSCSI target: 10\n"
+		" Initiator name: " I1 "\n";
+
+	pr_setup();
+	/* Loopback and initiators without an ACL on the target: theirs
+	 * aren't freed, the move goes ahead */
+	write_pr("tape12", REG("loopback Node: naa.500140512345678") "\n"
+		 REG("iSCSI Node: iqn.2024-01.com.example:other"));
+	swap_slots();
+	TEST_CHECK_(fab_apply(&fabric_iscsi, &conf, err, sizeof(err)) == 0,
+		    "%s", err);
+	TEST_CHECK(links_to("iscsi/%s/tpgt_1/lun/lun_1/tape12%s", W10, "", "tape12"));
+
+	/* An initiator removed from the record, and a record deleted: their
+	 * registrations go without a check */
+	write_pr("tape11", REG_I2);
+	write_pr("tape31", REG_I1);
+	TEST_ASSERT(plan(only10, &conf, err, sizeof(err)) == 0);
+	TEST_CHECK_(fab_apply(&fabric_iscsi, &conf, err, sizeof(err)) == 0,
+		    "%s", err);
+	TEST_CHECK(!exists("iscsi/%s/tpgt_1/acls/%s", W10, I2));
+	TEST_CHECK(!exists("iscsi/%s%s", W30, ""));
+	TEST_CHECK(fab_remove(&fabric_iscsi, &conf) == 0);
+	fake_teardown();
+}
+
+void test_apply_pr_target_renamed(void)
+{
+	const char *renamed =
+		"iSCSI:\n"
+		" Portal: 192.0.2.10:3260\n"
+		" Base name: iqn.2003-01.org.linux-iscsi.host-b:mhvtl\n"
+		"iSCSI target: 10\n"
+		" Initiator name: " I1 "\n"
+		" Initiator name: " I2 "\n"
+		"iSCSI target: 30\n"
+		" Initiator name: " I1 "\n";
+
+	pr_setup();
+	write_pr("lib10", REG_I2);
+	TEST_ASSERT(plan(renamed, &conf, err, sizeof(err)) == 0);
+	TEST_CHECK(fab_apply(&fabric_iscsi, &conf, err, sizeof(err)) == -2);
+	TEST_CHECK_(strstr(err, W10 " LUN 0 would drop the persistent reservation registrations on backstore lib10 of: " REG_I2) != NULL,
+		    "error: %s", err);
+	TEST_CHECK(exists("iscsi/%s/tpgt_1/acls/%s/lun_0/lun", W10, I2));
+	TEST_CHECK(!exists("iscsi/iqn.2003-01.org.linux-iscsi.host-b:mhvtl.lib10%s%s", "", ""));
+	fake_teardown();
+}
+
+void test_apply_pr_unreadable(void)
+{
+	char p[1024];
+
+	pr_setup();
+	/* Not ENOENT: can't tell, so refused */
+	snprintf(p, sizeof(p), "%s/core/user_0/tape12/pr", cfs_root);
+	mkdir(p, 0755);
+	snprintf(p, sizeof(p), "%s/core/user_0/tape12/pr/res_pr_registered_i_pts",
+		 cfs_root);
+	mkdir(p, 0755);
+	swap_slots();
+	TEST_CHECK(fab_apply(&fabric_iscsi, &conf, err, sizeof(err)) == -2);
+	TEST_CHECK_(strstr(err, W10 " LUN 2: cannot read the persistent reservation registrations of backstore tape12: Is a directory") != NULL,
+		    "error: %s", err);
+	TEST_CHECK(links_to("iscsi/%s/tpgt_1/lun/lun_2/tape12%s", W10, "", "tape12"));
+	fake_teardown();
+}
+
+void test_apply_pr_listing_full(void)
+{
+	char	regs[4096] = "";
+	int	i;
+
+	pr_setup();
+	/* A full page may hide registrations: refused */
+	for (i = 0; i < 40; i++)
+		strcat(regs, REG("loopback Node: naa.500140512345678") "\n");
+	write_pr("tape12", regs);
+	swap_slots();
+	TEST_CHECK(fab_apply(&fabric_iscsi, &conf, err, sizeof(err)) == -2);
+	TEST_CHECK_(strstr(err, W10 " LUN 2: the persistent reservation registrations of backstore tape12 may be incomplete") != NULL,
+		    "error: %s", err);
 	fake_teardown();
 }
 
@@ -613,6 +845,13 @@ TEST_LIST = {
 	{ "apply_reconciles", test_apply_reconciles },
 	{ "apply_prunes_lun", test_apply_prunes_lun },
 	{ "apply_lun_moves_backstore", test_apply_lun_moves_backstore },
+	{ "apply_pr_slot_swap", test_apply_pr_slot_swap },
+	{ "apply_pr_move_to_free_lun", test_apply_pr_move_to_free_lun },
+	{ "apply_pr_removed_lun", test_apply_pr_removed_lun },
+	{ "apply_pr_others_not_protected", test_apply_pr_others_not_protected },
+	{ "apply_pr_target_renamed", test_apply_pr_target_renamed },
+	{ "apply_pr_unreadable", test_apply_pr_unreadable },
+	{ "apply_pr_listing_full", test_apply_pr_listing_full },
 	{ "apply_keeps_unremovable_stale_target", test_apply_keeps_unremovable_stale_target },
 	{ "apply_waits_for_backstore", test_apply_waits_for_backstore },
 	{ "status_json", test_status_json },

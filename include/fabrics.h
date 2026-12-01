@@ -147,9 +147,17 @@ extern int cfs_fake;
  */
 extern int fab_wait_seconds;
 
+/*
+ * fab_apply() refuses to remove or relink a LUN when that drops persistent
+ * reservation registrations of an initiator still configured for the target;
+ * set, it goes ahead and lists them on stderr.
+ */
+extern int fab_force;
+
 /* State file listing the targets this tool created, for remove */
 extern char fab_state_path[512];
 
+/* 0, -1 on failure, -2 when refused (see fab_force) */
 int fab_apply(const struct fabric_ops *ops, const struct fab_conf *conf,
 	      char *errbuf, size_t errlen);
 int fab_remove(const struct fabric_ops *ops, const struct fab_conf *conf);
