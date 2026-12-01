@@ -58,7 +58,11 @@ iSCSI:
 # IPsec unless a secret holds 96 random bits, which a typed secret does not:
 # generate one with "openssl rand -base64 12" (16 characters, the most the
 # Windows initiator accepts) or "openssl rand -base64 24".
+#
+# Without CHAP, check and apply print a warning for the record. To add it,
+# remove the '#' below and put a generated secret in place of the text in
+# angle brackets, which is refused as it is.
 iSCSI target: 10
  Initiator name: iqn.2024-01.com.example:pbs1
-# CHAP name: pbs1
-# CHAP secret: change-me-0123
+#  Initiator CHAP name: pbs1
+#  Initiator CHAP secret: <output of: openssl rand -base64 12>

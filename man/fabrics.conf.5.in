@@ -97,6 +97,9 @@ now fail. Run \fBmhvtl-fabrics check\fR before upgrading.
 An initiator name is an identity, not a credential: any host can claim it.
 Without CHAP, a listed name gets full read and write access to the tapes,
 so use CHAP unless the portals are on a trusted storage network.
+\fBcheck\fR and \fBapply\fR warn about each exported record without CHAP
+(RFC 7143 section 9), about secrets shorter than 16 octets, and about a
+secret that several initiators share.
 .PP
 The file must be owned by root (or the user running mhvtl-fabrics) and not
 writable by group or others. When it holds a secret it must be mode 0600.

@@ -376,6 +376,56 @@ void test_per_initiator_chap_errors(void)
 			  &conf, err, sizeof(err)) == 0, "%s", err);
 }
 
+void test_warn_no_chap(void)
+{
+	char *w;
+
+	/* RFC 7143 section 9: no security is a SHOULD NOT */
+	w = warnings("iSCSI:\niSCSI target: 10\n Initiator name: iqn.2024-01.x:y\n"
+		     "iSCSI target: 30\n");
+	TEST_CHECK_(strstr(w, "target 10 has no CHAP") != NULL, "warnings: %s", w);
+	/* A record without initiators exports nothing: no warning */
+	TEST_CHECK_(strstr(w, "target 30") == NULL, "warnings: %s", w);
+	w = warnings("iSCSI:\niSCSI target: 10\n Initiator name: iqn.2024-01.x:y\n"
+		     "  Initiator CHAP name: a\n  Initiator CHAP secret: abcdefghijklmnop\n");
+	TEST_CHECK_(strstr(w, "no CHAP") == NULL, "warnings: %s", w);
+}
+
+void test_warn_shared_secret(void)
+{
+	char *w;
+
+	/* A record's CHAP applies to all its initiators */
+	w = warnings("iSCSI:\niSCSI target: 10\n"
+		     " Initiator name: iqn.2024-01.x:a\n Initiator name: iqn.2024-01.x:b\n"
+		     " CHAP name: s\n CHAP secret: abcdefghijklmnop\n"
+		     " Mutual CHAP name: t\n Mutual CHAP secret: 0123456789abcdef\n");
+	TEST_CHECK_(strstr(w, "iqn.2024-01.x:a and iqn.2024-01.x:b (target 10) share a CHAP secret") != NULL,
+		    "warnings: %s", w);
+	TEST_CHECK_(strstr(w, "share a mutual CHAP secret") != NULL, "warnings: %s", w);
+	TEST_CHECK_(strstr(w, "abcdefghijklmnop") == NULL, "warning leaks secret");
+
+	/* Across records, between per-initiator secrets, reported once */
+	w = warnings("iSCSI:\n"
+		     "iSCSI target: 10\n Initiator name: iqn.2024-01.x:a\n"
+		     "  Initiator CHAP name: a\n  Initiator CHAP secret: abcdefghijklmnop\n"
+		     "iSCSI target: 30\n Initiator name: iqn.2024-01.x:b\n"
+		     "  Initiator CHAP name: b\n  Initiator CHAP secret: abcdefghijklmnop\n"
+		     " Initiator name: iqn.2024-01.x:c\n"
+		     "  Initiator CHAP name: c\n  Initiator CHAP secret: abcdefghijklmnop\n");
+	TEST_CHECK_(strstr(w, "iqn.2024-01.x:a and iqn.2024-01.x:b (target 30) share") != NULL,
+		    "warnings: %s", w);
+	TEST_CHECK_(strstr(w, "x:b and") == NULL, "reported twice: %s", w);
+
+	/* One initiator, one secret, several targets: allowed by 9.2.1 */
+	w = warnings("iSCSI:\n"
+		     "iSCSI target: 10\n Initiator name: iqn.2024-01.x:a\n"
+		     "  Initiator CHAP name: a\n  Initiator CHAP secret: abcdefghijklmnop\n"
+		     "iSCSI target: 30\n Initiator name: iqn.2024-01.x:a\n"
+		     "  Initiator CHAP name: a\n  Initiator CHAP secret: abcdefghijklmnop\n");
+	TEST_CHECK_(strstr(w, "share") == NULL, "warnings: %s", w);
+}
+
 void test_plan_library(void)
 {
 	const char *s =
@@ -843,6 +893,8 @@ TEST_LIST = {
 	{ "warn_short_secret", test_warn_short_secret },
 	{ "per_initiator_chap", test_per_initiator_chap },
 	{ "per_initiator_chap_errors", test_per_initiator_chap_errors },
+	{ "warn_no_chap", test_warn_no_chap },
+	{ "warn_shared_secret", test_warn_shared_secret },
 	{ "plan_library", test_plan_library },
 	{ "plan_errors", test_plan_errors },
 	{ "plan_base_name_required", test_plan_base_name_required },

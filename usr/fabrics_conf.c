@@ -453,12 +453,66 @@ static int check_directions(const struct fab_conf *conf,
 	return 0;
 }
 
+/* Initiator k's CHAP secret, or with mutual its mutual CHAP secret */
+static const char *secret_of(const struct fab_target *t, int k, int mutual)
+{
+	const struct fab_auth *a = fab_initiator_auth(t, k);
+
+	return mutual ? a->mutual_secret : a->secret;
+}
+
+/*
+ * RFC 7143 section 9.2.1 recommends warning when one secret authenticates
+ * several initiators, or the target to several initiators. One initiator
+ * may use its secret with several targets. Each secret is reported once,
+ * at its first use.
+ */
+static void warn_shared(const struct fab_conf *conf, FILE *out,
+			const char *path, int mutual)
+{
+	int i, j, k, l;
+
+	for (i = 0; i < conf->n_targets; i++)
+	for (k = 0; k < conf->targets[i].n_initiators; k++) {
+		const struct fab_target	*t = &conf->targets[i];
+		const char		*s = secret_of(t, k, mutual);
+		int			 seen = 0;
+
+		if (!*s)
+			continue;
+		for (j = 0; j <= i && !seen; j++)
+			for (l = 0; l < (j < i ? conf->targets[j].n_initiators : k); l++)
+				seen |= !strcmp(s, secret_of(&conf->targets[j], l, mutual));
+		for (j = i; j < conf->n_targets && !seen; j++)
+			for (l = j == i ? k + 1 : 0;
+			     l < conf->targets[j].n_initiators && !seen; l++) {
+				const struct fab_target *u = &conf->targets[j];
+
+				if (strcmp(s, secret_of(u, l, mutual)) ||
+				    !strcmp(t->initiators[k], u->initiators[l]))
+					continue;
+				fprintf(out, "%s: iSCSI target %ld: %s and %s (target %ld) share a %sCHAP secret, so either can pose as %s; give each initiator its own (RFC 7143 section 9.2.1)\n",
+					path, t->id, t->initiators[k],
+					u->initiators[l], u->id,
+					mutual ? "mutual " : "",
+					mutual ? "the target to the other" : "the other");
+				seen = 1;
+			}
+	}
+}
+
 void fab_conf_warn(const struct fab_conf *conf, FILE *out, const char *path)
 {
 	int i, k;
 
 	for (i = 0; i < conf->n_targets; i++) {
 		const struct fab_target *t = &conf->targets[i];
+
+		/* RFC 7143 section 9: "SHOULD NOT be configured without
+		 * security"; a listed name alone is no credential */
+		if (t->n_initiators && !fab_initiator_auth(t, 0)->name[0])
+			fprintf(out, "%s: iSCSI target %ld has no CHAP: any host claiming a listed Initiator name gets the tapes\n",
+				path, t->id);
 
 		for (k = -1; k < t->n_initiators; k++) {
 			const struct fab_auth *a = auth_at(t, k);
@@ -478,6 +532,8 @@ void fab_conf_warn(const struct fab_conf *conf, FILE *out, const char *path)
 				k < 0 ? "" : t->initiators[k], FAB_SECRET_WARN);
 		}
 	}
+	warn_shared(conf, out, path, 0);
+	warn_shared(conf, out, path, 1);
 }
 
 int fab_conf_parse(FILE *fp, struct fab_conf *conf, char *errbuf, size_t errlen)
