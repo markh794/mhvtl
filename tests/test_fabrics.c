@@ -191,6 +191,89 @@ void test_secret_never_in_error(void)
 	TEST_CHECK_(strstr(err, "hunter2") == NULL, "error leaks secret: %s", err);
 }
 
+void test_chap_secret_length(void)
+{
+	char	buf[1024], secret[FAB_SECRET_MAX + 1];
+
+	/* RFC 7143 section 9.2.1: 96 bits, 12 octets, or more */
+	expect_error("iSCSI:\niSCSI target: 10\n CHAP name: a\n CHAP secret: abcdefghijk\n",
+		     "11-octet CHAP secret");
+	TEST_CHECK_(strstr(err, "abcdefghijk") == NULL, "error leaks secret: %s", err);
+	expect_error("iSCSI:\niSCSI target: 10\n CHAP name: a\n CHAP secret: abcdefghijkl\n"
+		     " Mutual CHAP name: b\n Mutual CHAP secret: mnopqrstuvw\n",
+		     "11-octet mutual CHAP secret");
+
+	/* LIO stores at most 255 bytes (MAX_PASS_LEN 256 with the NUL) */
+	memset(secret, 'x', sizeof(secret));
+	secret[FAB_SECRET_MAX - 1] = '\0';
+	snprintf(buf, sizeof(buf),
+		 "iSCSI:\niSCSI target: 10\n CHAP name: a\n CHAP secret: %s\n", secret);
+	TEST_CHECK_(parse(buf, &conf, err, sizeof(err)) == 0, "%s", err);
+	secret[FAB_SECRET_MAX - 1] = 'x';
+	secret[FAB_SECRET_MAX] = '\0';
+	snprintf(buf, sizeof(buf),
+		 "iSCSI:\niSCSI target: 10\n CHAP name: a\n CHAP secret: %s\n", secret);
+	expect_error(buf, "256-octet CHAP secret");
+}
+
+void test_chap_secret_one_direction(void)
+{
+	/* RFC 7143 section 9.2.1: never one secret for both directions,
+	 * also across records */
+	expect_error("iSCSI:\n"
+		     "iSCSI target: 10\n CHAP name: a\n CHAP secret: abcdefghijklmnop\n"
+		     "iSCSI target: 30\n CHAP name: b\n CHAP secret: 0123456789abcdef\n"
+		     " Mutual CHAP name: t\n Mutual CHAP secret: abcdefghijklmnop\n",
+		     "CHAP secret of one record is the mutual secret of another");
+	TEST_CHECK_(strstr(err, "abcdefghijklmnop") == NULL, "error leaks secret: %s", err);
+	expect_error("iSCSI:\n"
+		     "iSCSI target: 10\n CHAP name: a\n CHAP secret: abcdefghijklmnop\n"
+		     " Mutual CHAP name: t\n Mutual CHAP secret: 0123456789abcdef\n"
+		     "iSCSI target: 30\n CHAP name: b\n CHAP secret: 0123456789abcdef\n",
+		     "mutual secret of one record is the CHAP secret of a later one");
+	/* The same secret in the same direction is allowed (with a warning) */
+	TEST_CHECK_(parse("iSCSI:\n"
+			  "iSCSI target: 10\n CHAP name: a\n CHAP secret: abcdefghijklmnop\n"
+			  "iSCSI target: 30\n CHAP name: a\n CHAP secret: abcdefghijklmnop\n",
+			  &conf, err, sizeof(err)) == 0, "%s", err);
+}
+
+/* fab_conf_warn() output for a configuration that parses */
+static char *warnings(const char *s)
+{
+	static char	 out[4096];
+	char		*buf = NULL;
+	size_t		 len = 0;
+	FILE		*fp;
+
+	TEST_ASSERT_(parse(s, &conf, err, sizeof(err)) == 0, "%s", err);
+	fp = open_memstream(&buf, &len);
+	fab_conf_warn(&conf, fp, "f.conf");
+	fclose(fp);
+	snprintf(out, sizeof(out), "%s", buf);
+	free(buf);
+	return out;
+}
+
+void test_warn_short_secret(void)
+{
+	char *w;
+
+	w = warnings("iSCSI:\niSCSI target: 10\n Initiator name: iqn.2024-01.x:y\n"
+		     " CHAP name: a\n CHAP secret: abcdefghijklmno\n");
+	TEST_CHECK_(strstr(w, "target 10: CHAP secret shorter than 16 octets") != NULL,
+		    "warnings: %s", w);
+	TEST_CHECK_(strstr(w, "IPsec") != NULL, "warnings: %s", w);
+	TEST_CHECK_(strstr(w, "abcdefghijklmno") == NULL, "warning leaks secret");
+	w = warnings("iSCSI:\niSCSI target: 10\n Initiator name: iqn.2024-01.x:y\n"
+		     " CHAP name: a\n CHAP secret: abcdefghijklmnop\n"
+		     " Mutual CHAP name: b\n Mutual CHAP secret: 0123456789abcde\n");
+	TEST_CHECK_(strstr(w, "shorter than 16") != NULL, "mutual: %s", w);
+	w = warnings("iSCSI:\niSCSI target: 10\n Initiator name: iqn.2024-01.x:y\n"
+		     " CHAP name: a\n CHAP secret: abcdefghijklmnop\n");
+	TEST_CHECK_(strstr(w, "shorter") == NULL, "16 octets: %s", w);
+}
+
 void test_plan_library(void)
 {
 	const char *s =
@@ -606,6 +689,9 @@ TEST_LIST = {
 	{ "parse_errors", test_parse_errors },
 	{ "parse_portals_that_coexist", test_parse_portals_that_coexist },
 	{ "secret_never_in_error", test_secret_never_in_error },
+	{ "chap_secret_length", test_chap_secret_length },
+	{ "chap_secret_one_direction", test_chap_secret_one_direction },
+	{ "warn_short_secret", test_warn_short_secret },
 	{ "plan_library", test_plan_library },
 	{ "plan_errors", test_plan_errors },
 	{ "plan_base_name_required", test_plan_base_name_required },

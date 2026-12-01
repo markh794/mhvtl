@@ -54,14 +54,33 @@ Overrides the default target name.
 Every initiator of this record must authenticate with CHAP.
 .TP
 .BI "Mutual CHAP name: " name ", Mutual CHAP secret: " secret
-The target authenticates to the initiator too. RFC 7143 section 9.2.1
-requires a secret different from the CHAP secret.
+The target authenticates to the initiator too, with a secret that is no
+record's CHAP secret (RFC 7143 section 9.2.1).
 .RE
 .PP
 Names must be lower case \fBiqn.\fR, \fBeui.\fR or \fBnaa.\fR names. CHAP
-names and secrets are printable characters without blanks. RFC 7143 section
-9.2.1 asks for secrets of at least 96 bits, 12 characters; some initiators
-require 12 to 16.
+names and secrets are printable characters without blanks, at most 255
+bytes.
+.PP
+RFC 7143 section 9.2.1 requires IPsec on the network unless a CHAP secret
+holds at least 96 random bits. A secret shorter than 12 octets (96 bits) is
+refused and one shorter than 16 octets (128 bits) draws a warning. 12 octets
+are 96 random bits only when every bit is random, and a typed or printable
+secret is not: a random printable character carries about 6 bits. Generate
+secrets instead:
+.B openssl rand -base64 12
+prints 16 characters holding 96 random bits (16 characters is the most the
+Windows initiator accepts), and
+.B openssl rand -base64 24
+prints 32 characters holding 192 bits.
+.PP
+The same section forbids using a secret in both directions: a \fBCHAP
+secret\fR must not be any record's \fBMutual CHAP secret\fR, and such a
+file is refused.
+.PP
+Earlier versions accepted secrets shorter than 12 octets and a secret used
+as one record's CHAP secret and another's mutual CHAP secret; such files
+now fail. Run \fBmhvtl-fabrics check\fR before upgrading.
 .SH SECURITY
 An initiator name is an identity, not a credential: any host can claim it.
 Without CHAP, a listed name gets full read and write access to the tapes,

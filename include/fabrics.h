@@ -20,6 +20,12 @@
 #define FAB_NAME_MAX		224
 /* MAX_USER_LEN and MAX_PASS_LEN in LIO's iscsi_target_core.h: 256 with NUL */
 #define FAB_SECRET_MAX		256
+/*
+ * RFC 7143 section 9.2.1: below 96 random bits (12 octets) a CHAP secret
+ * needs IPsec; 128-bit (16 octet) secrets must be supported
+ */
+#define FAB_SECRET_MIN		12
+#define FAB_SECRET_WARN		16
 #define FAB_ADDR_MAX		64
 #define FAB_BS_MAX		32
 
@@ -77,6 +83,9 @@ struct fab_conf {
  * name" must not silently leave a library closed or, worse, open.
  */
 int fab_conf_parse(FILE *fp, struct fab_conf *conf, char *errbuf, size_t errlen);
+
+/* Write warnings about a parsed configuration to out, prefixed by path */
+void fab_conf_warn(const struct fab_conf *conf, FILE *out, const char *path);
 
 /* An iSCSI name in the iqn., eui. or naa. format, safe as a directory name */
 int fab_valid_iscsi_name(const char *s);

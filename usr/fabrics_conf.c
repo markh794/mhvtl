@@ -309,8 +309,16 @@ static int target_field(struct fab_conf *conf, struct fab_target *t,
 				chap[i].name);
 			return -1;
 		}
-		if (strstr(chap[i].name, "secret"))
+		if (strstr(chap[i].name, "secret")) {
+			/* RFC 7143 section 9.2.1: 96 bits or more */
+			if (strlen(value) < FAB_SECRET_MIN) {
+				set_err(errbuf, errlen, line,
+					"%s is shorter than %d octets (96 bits); generate one with: openssl rand -base64 12",
+					chap[i].name, FAB_SECRET_MIN);
+				return -1;
+			}
 			conf->has_secret = 1;
+		}
 		return copy_value(chap[i].dst, FAB_SECRET_MAX, value, line,
 				  chap[i].name, errbuf, errlen);
 	}
@@ -337,14 +345,53 @@ static int check_target(const struct fab_target *t, char *errbuf, size_t errlen)
 			"target %ld: mutual CHAP needs CHAP", t->id);
 		return -1;
 	}
-	/* RFC 7143 section 9.2.1: the two directions must use different secrets */
-	if (a->mutual_secret[0] && !strcmp(a->secret, a->mutual_secret)) {
-		set_err(errbuf, errlen, t->line,
-			"target %ld: mutual CHAP secret must differ from the CHAP secret",
-			t->id);
-		return -1;
-	}
 	return 0;
+}
+
+/*
+ * RFC 7143 section 9.2.1: a secret that authenticates initiators (CHAP
+ * secret) must not be configured to authenticate a target (mutual CHAP
+ * secret), in any record.
+ */
+static int check_directions(const struct fab_conf *conf,
+			    char *errbuf, size_t errlen)
+{
+	int i, j;
+
+	for (i = 0; i < conf->n_targets; i++)
+		for (j = 0; j < conf->n_targets; j++) {
+			const struct fab_target *a = &conf->targets[i];
+			const struct fab_target *b = &conf->targets[j];
+
+			if (!a->auth.secret[0] ||
+			    strcmp(a->auth.secret, b->auth.mutual_secret))
+				continue;
+			set_err(errbuf, errlen, a->line,
+				"target %ld: its CHAP secret is the mutual CHAP secret of target %ld; one secret must not authenticate both initiators and targets",
+				a->id, b->id);
+			return -1;
+		}
+	return 0;
+}
+
+void fab_conf_warn(const struct fab_conf *conf, FILE *out, const char *path)
+{
+	int i;
+
+	for (i = 0; i < conf->n_targets; i++) {
+		const struct fab_auth *a = &conf->targets[i].auth;
+
+		/*
+		 * Octets are counted: 12 are 96 bits only when every bit is
+		 * random, which a printable secret is not
+		 */
+		if ((a->secret[0] && strlen(a->secret) < FAB_SECRET_WARN) ||
+		    (a->mutual_secret[0] &&
+		     strlen(a->mutual_secret) < FAB_SECRET_WARN))
+			fprintf(out,
+				"%s: iSCSI target %ld: CHAP secret shorter than %d octets; RFC 7143 section 9.2.1 requires IPsec unless it holds 96 random bits\n",
+				path, conf->targets[i].id, FAB_SECRET_WARN);
+	}
 }
 
 int fab_conf_parse(FILE *fp, struct fab_conf *conf, char *errbuf, size_t errlen)
@@ -454,6 +501,8 @@ int fab_conf_parse(FILE *fp, struct fab_conf *conf, char *errbuf, size_t errlen)
 				return -1;
 			}
 	}
+	if (check_directions(conf, errbuf, errlen))
+		return -1;
 	if (conf->n_targets && !conf->iscsi) {
 		set_err(errbuf, errlen, 0, "iSCSI target records need an iSCSI record");
 		return -1;
