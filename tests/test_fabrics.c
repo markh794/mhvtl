@@ -655,6 +655,27 @@ void test_remove_finds_target_with_old_name(void)
 	fake_teardown();
 }
 
+void test_remove_skips_empty_state_name(void)
+{
+	static struct fab_conf	empty;
+	char		p[1024];
+	FILE		*fp;
+
+	/* fscanf reads "\0x" as a word whose string is empty: it must not
+	 * be owned, or remove would rmdir the fabric directory */
+	fake_setup();
+	fp = fopen(state, "w");
+	TEST_ASSERT(fp != NULL);
+	fwrite("iscsi \0x\n", 1, 9, fp);
+	fclose(fp);
+	snprintf(p, sizeof(p), "%s/iscsi", cfs_root);
+	TEST_ASSERT(mkdir(p, 0755) == 0);
+	memset(&empty, 0, sizeof(empty));
+	TEST_CHECK(fab_remove(&fabric_iscsi, &empty) == 0);
+	TEST_CHECK(exists("iscsi%s%s", "", ""));
+	fake_teardown();
+}
+
 void test_apply_waits_for_backstore(void)
 {
 	char p[1024];
@@ -712,6 +733,7 @@ TEST_LIST = {
 	{ "apply_lun_moves_backstore", test_apply_lun_moves_backstore },
 	{ "apply_keeps_unremovable_stale_target", test_apply_keeps_unremovable_stale_target },
 	{ "remove_finds_target_with_old_name", test_remove_finds_target_with_old_name },
+	{ "remove_skips_empty_state_name", test_remove_skips_empty_state_name },
 	{ "apply_waits_for_backstore", test_apply_waits_for_backstore },
 	{ "status_json", test_status_json },
 	{ NULL, NULL }
