@@ -29,11 +29,13 @@
 static void usage(const char *prog)
 {
 	fprintf(stderr,
-		"Usage: %s [-c fabrics.conf] [-d device.conf] [-w seconds] check|apply|remove|status\n"
+		"Usage: %s [-c fabrics.conf] [-d device.conf] [-w seconds] [-f] check|apply|remove|status\n"
 		"  -c FILE  fabric configuration (default " MHVTL_CONFIG_PATH "/fabrics.conf)\n"
 		"  -d FILE  device configuration (default " MHVTL_CONFIG_PATH "/device.conf)\n"
 		"  -w SECS  apply: wait this long for the TCMU backstores\n"
-		"           (default 3 s per LUN, at least 60)\n",
+		"           (default 3 s per LUN, at least 60)\n"
+		"  -f       apply: remove or move LUNs even if that drops\n"
+		"           persistent reservation registrations\n",
 		prog);
 }
 
@@ -192,12 +194,12 @@ int main(int argc, char *argv[])
 {
 	char		 conf_path[512] = MHVTL_CONFIG_PATH "/fabrics.conf";
 	char		 dev_path[512] = MHVTL_CONFIG_PATH "/device.conf";
-	char		 err[512] = "";
+	char		 err[4096] = "";
 	const char	*cmd, *env;
 	struct fab_conf	*conf;
-	int		 opt, ret = 0, lock = -1;
+	int		 opt, n, ret = 0, lock = -1;
 
-	while ((opt = getopt(argc, argv, "c:d:w:h")) != -1) {
+	while ((opt = getopt(argc, argv, "c:d:w:fh")) != -1) {
 		switch (opt) {
 		case 'c':
 			snprintf(conf_path, sizeof(conf_path), "%s", optarg);
@@ -216,6 +218,9 @@ int main(int argc, char *argv[])
 			fab_wait_seconds = (int)w;
 			break;
 		}
+		case 'f':
+			fab_force = 1;
+			break;
 		default:
 			usage(argv[0]);
 			return opt == 'h' ? 0 : 1;
@@ -261,9 +266,10 @@ int main(int argc, char *argv[])
 		} else if (load(conf_path, dev_path, conf, 0) ||
 			   (lock = lock_state()) < 0) {
 			ret = 1;
-		} else if (fab_apply(&fabric_iscsi, conf, err, sizeof(err))) {
+		} else if ((n = fab_apply(&fabric_iscsi, conf, err, sizeof(err)))) {
 			fprintf(stderr, "apply failed: %s\n", err);
-			ret = 1;
+			/* mhvtl-fabrics.service then keeps the targets */
+			ret = n == -2 ? 3 : 1;
 		}
 	} else if (!strcmp(cmd, "remove")) {
 		/* Without a readable configuration the state file still lists

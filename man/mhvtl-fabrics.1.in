@@ -4,6 +4,7 @@ mhvtl-fabrics \- export mhvtl devices to remote initiators over iSCSI
 .SH SYNOPSIS
 .B mhvtl-fabrics
 [\fB\-c\fR \fIfabrics.conf\fR] [\fB\-d\fR \fIdevice.conf\fR] [\fB\-w\fR \fIseconds\fR]
+[\fB\-f\fR]
 \fBcheck\fR|\fBapply\fR|\fBremove\fR|\fBstatus\fR
 .SH DESCRIPTION
 With the TCMU backend, \fBmhvtl_tcmu_handler\fR creates a LIO user backstore
@@ -64,6 +65,27 @@ Device configuration, default \fI@CONFIG_PATH@/device.conf\fR.
 .BI \-w " seconds"
 How long \fBapply\fR waits for the backstores, 0 to 3600. The default is
 3 seconds per LUN, at least 60.
+.TP
+.B \-f
+Let \fBapply\fR remove or move LUNs even when that drops persistent
+reservation registrations; see NOTES.
+.SH EXIT STATUS
+.TP
+.B 0
+Success.
+.TP
+.B 1
+Failure.
+.TP
+.B 3
+\fBapply\fR refused, changing nothing, to keep persistent reservation
+registrations; see NOTES. \fBsystemctl reload\fR then fails.
+On a refused start, \fBmhvtl-fabrics.service\fR keeps the existing targets:
+its \fBExecStopPost\fR skips \fBremove\fR on exit status 3. The unit stays
+failed and the targets stay as they were until \fBmhvtl-fabrics \-f apply\fR
+or \fBremove\fR.
+Sessions through demo mode (dynamic) ACLs, which have no
+\fIacls/\fIinitiator\fR directory, are not checked.
 .SH FILES
 .TP
 .I /run/mhvtl/fabrics.state
@@ -98,8 +120,18 @@ PERSISTENT RESERVE OUT that changes the reservation state of that device: the
 kernel then rewrites the file from what it still holds, and the dropped
 registrations are lost for good. A restart does not help after a \fBSlot\fR
 change: the kernel restores a saved registration only on the same LUN it was
-made on. Restore the previous \fBSlot\fR and restart, or have the initiators
-register and reserve again.
+made on. So \fBapply\fR refuses, changing nothing, when a LUN it would
+remove (a drive removed from the library), move to another LUN or backstore
+(a \fBSlot\fR change), or recreate under a new target name, holds
+registrations of an initiator still listed for that target
+(\fIpr/res_pr_registered_i_pts\fR of the backstore). The error lists every
+such LUN. \fBapply\fR also refuses when it cannot read them or the list
+may be incomplete. Have the initiators release and unregister first, or run
+\fBmhvtl-fabrics \-f apply\fR, which goes ahead and lists the registrations
+it drops. Registrations of an initiator removed from fabrics.conf, or of a
+target record deleted from it, are dropped without a check.
+Nothing stops an initiator from registering while \fBapply\fR runs, so a
+registration made after the check can still be lost.
 .PP
 Do not save these targets with \fBtargetcli saveconfig\fR: \fBtarget.service\fR
 would restore them at boot, before the handler has created the backstores.
