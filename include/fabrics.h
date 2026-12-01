@@ -28,12 +28,20 @@
 #define FAB_MAX_TARGETS		32
 #define FAB_MAX_LUNS		64	/* MAX_DEVICES in the handler */
 #define FAB_MAX_DEVS		256
+#define FAB_MAX_NETWORKS	32
 
 /* ---- fabrics.conf ---- */
 
 struct fab_portal {
 	char	addr[FAB_ADDR_MAX];	/* numeric address, no brackets */
 	int	port;
+	int	ipv6;
+};
+
+/* An "Allowed network": address with the host bits clear, and prefix length */
+struct fab_network {
+	char	addr[FAB_ADDR_MAX];	/* canonical, from inet_ntop() */
+	int	prefix;
 	int	ipv6;
 };
 
@@ -66,6 +74,8 @@ struct fab_conf {
 	char			base_name[FAB_NAME_MAX];	/* "" if not set */
 	int			n_portals;
 	struct fab_portal	portals[FAB_MAX_PORTALS];
+	int			n_networks;	/* 0: no source address filter */
+	struct fab_network	networks[FAB_MAX_NETWORKS];
 	int			n_targets;
 	struct fab_target	targets[FAB_MAX_TARGETS];
 	int			has_secret;	/* any CHAP secret present */
@@ -152,8 +162,41 @@ extern char fab_state_path[512];
 
 int fab_apply(const struct fabric_ops *ops, const struct fab_conf *conf,
 	      char *errbuf, size_t errlen);
-int fab_remove(const struct fabric_ops *ops, const struct fab_conf *conf);
+int fab_remove(const struct fabric_ops *ops, const struct fab_conf *conf,
+	       char *errbuf, size_t errlen);
 void fab_status(FILE *out, const struct fabric_ops *ops,
 		const struct fab_conf *conf);
+
+/* ---- nftables source address filter (usr/fabrics_nft.c) ---- */
+
+/*
+ * LIO has no per-initiator address ACL, so "Allowed network" is enforced
+ * with an nftables table of its own. Its input chain accepts TCP to the
+ * portal ports only from the allowed networks and drops the rest. nft is
+ * run only when networks are configured, or to delete a table the state
+ * file says an earlier apply loaded.
+ */
+#define FAB_NFT_TABLE		"mhvtl_fabrics"
+/* Distinct ports the table may filter: configured plus still-live ones */
+#define FAB_MAX_PORTS		(2 * FAB_MAX_PORTALS)
+
+/* nft executable, looked up in PATH; tests point it at a fake */
+extern char fab_nft_path[512];
+
+/* The distinct ports of the portals (3260 without any Portal) */
+int fab_ports(const struct fab_conf *conf, int *ports, int max);
+/* Write the "nft -f" input that atomically replaces the table */
+void fab_nft_ruleset(FILE *fp, const struct fab_conf *conf, const int *ports,
+		     int n_ports);
+/*
+ * Load the table, writing the ruleset to a temporary file in dir. Returns
+ * 0, -1, or -2 when nft cannot be executed (so nothing was loaded).
+ */
+int fab_firewall_load(const char *dir, const struct fab_conf *conf,
+		      const int *ports, int n_ports, char *errbuf, size_t errlen);
+/* Delete the table; 0 also when it does not exist */
+int fab_firewall_remove(char *errbuf, size_t errlen);
+/* 1 loaded, 0 absent, -1 nft could not tell */
+int fab_firewall_loaded(void);
 
 #endif /* _FABRICS_H_ */

@@ -23,8 +23,8 @@ in nor discover the target.
 .SH COMMANDS
 .TP
 .B check
-Read both files and print the targets, LUNs and initiators that \fBapply\fR
-would create. Touches nothing.
+Read both files and print the portals, allowed networks, targets, LUNs and
+initiators that \fBapply\fR would create. Touches nothing.
 .TP
 .B apply
 Create the targets, or bring existing ones in line with the files: LUNs,
@@ -33,6 +33,12 @@ sessions to unchanged targets survive. Waits until every backstore it maps is
 enabled. Targets created by an earlier \fBapply\fR whose record was deleted
 are removed. Does nothing when \fBMHVTL_BACKEND\fR is set to anything but
 \fBtcmu\fR.
+.IP
+With \fBAllowed network\fR, \fBapply\fR first loads the nftables table
+\fBinet mhvtl_fabrics\fR (see \fBFIREWALL\fR in
+.BR fabrics.conf (5)).
+Ports of portals being moved stay in it until \fBapply\fR has succeeded.
+Once the networks are gone from the file, \fBapply\fR deletes the table.
 .IP
 Each target gets iSCSI parameters suited to tape, which issues one command at
 a time: \fBInitialR2T=No\fR, \fBImmediateData=Yes\fR, \fBFirstBurstLength\fR
@@ -44,15 +50,18 @@ connection and fail the tape job; this one also applies to sessions already
 logged in.
 .TP
 .B remove
-Remove every target this tool created. Run before the daemons stop, so
-initiators see the target leave instead of failing I/O.
+Remove every target this tool created, then, if none was left behind, the
+nftables table. Run before the daemons stop, so initiators see the target
+leave instead of failing I/O.
 .TP
 .B status
 Print the state of each configured target as one JSON object: whether it
 exists and is enabled, its portals with the MTU of the interface holding the
 address, its LUNs and their backstores, and for each initiator whether its ACL
 exists, whether CHAP is set, and whether it is logged in. Secrets are never
-printed.
+printed. With Allowed network, \fBallowed_networks\fR lists them and
+\fBfirewall_loaded\fR tells whether the table is loaded (\fBnull\fR when
+\fBnft\fR cannot tell).
 .SH OPTIONS
 .TP
 .BI \-c " file"
@@ -109,4 +118,5 @@ Firewalls must allow the portal port, 3260/tcp by default.
 .BR fabrics.conf (5),
 .BR device.conf (5),
 .BR vtltape (1),
-.BR vtllibrary (1)
+.BR vtllibrary (1),
+.BR nft (8)
