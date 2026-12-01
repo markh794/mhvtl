@@ -160,6 +160,8 @@ Requires: kernel-modules
 %endif
 # mhvtl-fabrics writes configfs itself; targetcli only helps to inspect it
 Suggests: targetcli
+# nft loads the source address filter for "Allowed network" in fabrics.conf
+Recommends: nftables
 
 %description -n mhvtl-tcmu
 Presents the mhvtl libraries and drives through the kernel's LIO target
