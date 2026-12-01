@@ -343,6 +343,7 @@ static void check_tape_params(const char *wwn)
 		{ "FirstBurstLength", "262144" },
 		{ "MaxBurstLength", "1048576" },
 		{ "MaxRecvDataSegmentLength", "262144" },
+		{ "MaxXmitDataSegmentLength", "262144" },
 	};
 	size_t	i;
 

@@ -910,6 +910,15 @@ static int iscsi_apply_tpg(const char *tpg, const struct fab_target *t)
 		if (mkpath(p, "%s/%s", tpg, attrs[i].attr) ||
 		    cfs_write(p, attrs[i].val))
 			return -1;
+	/*
+	 * What LIO declares to the initiator as its MaxRecvDataSegmentLength
+	 * (RFC 7143 section 13.12) and checks received PDUs against is this
+	 * parameter, not the one above (iscsi_check_acceptor_state()). LIO
+	 * has had it since 3.7 (e004cb25927a); skipped where it is missing.
+	 */
+	if (mkpath(p, "%s/param/MaxXmitDataSegmentLength", tpg) ||
+	    (cfs_write(p, "262144") && errno != ENOENT))
+		return -1;
 	if (mkpath(p, "%s/attrib/authentication", tpg) ||
 	    cfs_write(p, chap ? "1" : "0"))
 		return -1;
