@@ -71,6 +71,18 @@ record's CHAP secret (RFC 7143 section 9.2.1).
 An optional setting (default: \fIno\fR). If \fIyes\fR then the target switches
 into \fBdemo mode\fR, where \fBANY\fR initiator can discover and use that target.
 CHAP authentication still applies in demo mode, if configured.
+.TP
+.BI "Initiator CHAP name: " name ", Initiator CHAP secret: " secret
+.TQ
+.BI "Initiator mutual CHAP name: " name ", Initiator mutual CHAP secret: " secret
+Credentials of the nearest \fBInitiator name\fR line above them, written
+to that initiator's ACL only. An initiator with lines of its own uses only those,
+mutual CHAP included; the others use the record's \fBCHAP\fR and
+\fBMutual CHAP\fR fields. RFC 7143 section 9.2.1 says one secret should not
+authenticate several initiators, and a target should use a separate secret
+towards each initiator: with a shared secret any of them can pose as
+another. LIO turns CHAP on per target, so either every initiator of a
+record has CHAP, its own or the record's, or none has.
 .RE
 .PP
 Names follow RFC 7143 section 4.2.7, in lower case:
@@ -150,8 +162,11 @@ iSCSI:
 
 iSCSI target: 10
  Initiator name: iqn.2024-01.com.example:pbs1
- CHAP name: pbs1
- CHAP secret: change-me-0123
+  Initiator CHAP name: pbs1
+  Initiator CHAP secret: \fIoutput of openssl rand -base64 12\fR
+ Initiator name: iqn.2024-01.com.example:pbs2
+  Initiator CHAP name: pbs2
+  Initiator CHAP secret: \fIanother such secret\fR
 .fi
 .SH SEE ALSO
 .BR mhvtl-fabrics (1),
