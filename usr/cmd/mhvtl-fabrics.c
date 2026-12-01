@@ -141,7 +141,7 @@ static int load(const char *conf_path, const char *dev_path,
 					"%s: iSCSI target %ld is in demo mode and is discoverable/usable by ANY initiator!%s",
 					conf_path, conf->targets[i].id, hasauth ? "\n" : "");
 				if (!hasauth) {
-					fprintf(stderr, ". Furthermore, NO AUTHENTICATION is configured\n");
+					fprintf(stderr, " Furthermore, NO AUTHENTICATION is configured\n");
 				}
 			}
 		}

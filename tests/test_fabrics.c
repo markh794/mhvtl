@@ -458,8 +458,8 @@ void test_apply_builds_tree_demo(void)
 				     W10, ""), "pbs"));
 	TEST_CHECK(!strcmp(read_file("iscsi/%s/tpgt_1/auth/password%s",
 				     W10, ""), "abcdefghijkl"));
-	TEST_CHECK(!strcmp(read_file("iscsi/%s/tpgt_1/auth/userid_mutual",
-				     W10, I1), "NULL"));
+	TEST_CHECK(!strcmp(read_file("iscsi/%s/tpgt_1/auth/userid_mutual%s",
+				     W10, ""), "NULL"));
 	check_tape_params(W10);
 	check_tape_params(W30);
 	TEST_CHECK(!strcmp(read_file(DATAOUT, W10, I1), "30"));
