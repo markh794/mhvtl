@@ -277,7 +277,7 @@ bin/mhvtl-device-conf-generator: $(MHVTL_DEVICE_CONF_GENERATOR_OBJ) libvtlscsi.s
 
 ifdef TCMU
 # Standalone: writes configfs directly, needs nothing from libvtlscsi
-MHVTL_FABRICS_OBJ = cmd/mhvtl-fabrics.o fabrics_conf.o fabrics_cfs.o
+MHVTL_FABRICS_OBJ = cmd/mhvtl-fabrics.o fabrics_conf.o fabrics_cfs.o fabrics_nft.o
 bin/mhvtl-fabrics: $(MHVTL_FABRICS_OBJ)
 	$(CC) $(CFLAGS) -o $@ $(MHVTL_FABRICS_OBJ)
 

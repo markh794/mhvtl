@@ -170,6 +170,12 @@ void test_parse_errors(void)
 		     "wildcard and specific address on one port");
 	expect_error("iSCSI:\n Portal: [2001:db8::1]\n Portal: [::]:3260\n",
 		     "IPv6 wildcard and specific address on one port");
+	/* Portal addresses are canonical: other spellings of the same one */
+	expect_error("iSCSI:\n Portal: [2001:db8::1]\n Portal: [0:0:0:0:0:0:0:0]\n",
+		     "[0:0:0:0:0:0:0:0] is the IPv6 wildcard");
+	expect_error("iSCSI:\n Portal: [2001:DB8::1]\n Portal: [2001:db8:0::1]\n",
+		     "same IPv6 portal spelled twice");
+	expect_error("iSCSI:\n Portal: [::ffff:192.0.2.1]\n", "IPv4-mapped portal");
 }
 
 void test_parse_portals_that_coexist(void)
@@ -182,6 +188,81 @@ void test_parse_portals_that_coexist(void)
 
 	TEST_CHECK_(parse(s, &conf, err, sizeof(err)) == 0, "%s", err);
 	TEST_CHECK(conf.n_portals == 3);
+}
+
+void test_parse_allowed_networks(void)
+{
+	const char *s =
+		"iSCSI:\n"
+		" Portal: [::0]\n"
+		" Allowed network: 192.0.2.0/24\n"
+		" allowed   NETWORK: 2001:DB8::/32\n"
+		" Allowed network: 192.0.2.7\n";
+	char	big[2048];
+	int	i, n;
+
+	TEST_ASSERT_(parse(s, &conf, err, sizeof(err)) == 0, "%s", err);
+	TEST_CHECK(!strcmp(conf.portals[0].addr, "::"));
+	TEST_CHECK(conf.n_networks == 3);
+	TEST_CHECK(!strcmp(conf.networks[0].addr, "192.0.2.0") &&
+		   conf.networks[0].prefix == 24 && !conf.networks[0].ipv6);
+	TEST_CHECK(!strcmp(conf.networks[1].addr, "2001:db8::") &&
+		   conf.networks[1].prefix == 32 && conf.networks[1].ipv6);
+	/* A bare address is one host */
+	TEST_CHECK(!strcmp(conf.networks[2].addr, "192.0.2.7") &&
+		   conf.networks[2].prefix == 32);
+
+	expect_error("iSCSI:\n Allowed network: 192.0.2.0/33\n", "prefix too long");
+	expect_error("iSCSI:\n Allowed network: 192.0.2.0/4294967320\n",
+		     "prefix wrapping to 24 as int");
+	expect_error("iSCSI:\n Allowed network: 192.0.2.0/\n", "empty prefix");
+	expect_error("iSCSI:\n Allowed network: 192.0.2.0/2x\n", "junk in prefix");
+	expect_error("iSCSI:\n Allowed network: 2001:db8::/-1\n", "negative prefix");
+	expect_error("iSCSI:\n Allowed network: storage.example\n", "host name");
+	expect_error("iSCSI:\n Allowed network: 192.0.2.1/24\n", "host bits");
+	expect_error("iSCSI:\n Allowed network: ::ffff:192.0.2.0/120\n",
+		     "IPv4-mapped network");
+	expect_error("iSCSI:\n Allowed network: 2001:db8::/32\n"
+		     " Allowed network: 2001:DB8:0::/32\n", "duplicate");
+	n = snprintf(big, sizeof(big), "iSCSI:\n");
+	for (i = 0; i <= FAB_MAX_NETWORKS; i++)
+		n += snprintf(big + n, sizeof(big) - n,
+			      " Allowed network: 10.0.%d.0/24\n", i);
+	expect_error(big, "too many networks");
+}
+
+void test_nft_ruleset(void)
+{
+	char	*buf = NULL;
+	size_t	 len = 0;
+	int	 ports[FAB_MAX_PORTS], n;
+	FILE	*fp;
+
+	TEST_ASSERT(parse("iSCSI:\n Portal: 192.0.2.10\n Portal: [::]:3261\n"
+			  " Portal: 198.51.100.1:3261\n"
+			  " Allowed network: 192.0.2.0/24\n"
+			  " Allowed network: 198.51.100.7\n",
+			  &conf, err, sizeof(err)) == 0);
+	n = fab_ports(&conf, ports, FAB_MAX_PORTS);
+	fp = open_memstream(&buf, &len);
+	fab_nft_ruleset(fp, &conf, ports, n);
+	fclose(fp);
+	TEST_CHECK_(!strcmp(buf,
+		"add table inet mhvtl_fabrics\n"
+		"delete table inet mhvtl_fabrics\n"
+		"table inet mhvtl_fabrics {\n"
+		"\tset ports {\n\t\ttype inet_service\n\t\telements = { 3260, 3261 }\n\t}\n"
+		"\tset allowed4 {\n\t\ttype ipv4_addr\n\t\tflags interval\n"
+		"\t\telements = { 192.0.2.0/24, 198.51.100.7/32 }\n\t}\n"
+		"\tset allowed6 {\n\t\ttype ipv6_addr\n\t\tflags interval\n\t}\n"
+		"\tchain input {\n"
+		"\t\ttype filter hook input priority 0; policy accept;\n"
+		"\t\tiifname \"lo\" accept\n"
+		"\t\ttcp dport @ports ip saddr @allowed4 accept\n"
+		"\t\ttcp dport @ports ip6 saddr @allowed6 accept\n"
+		"\t\ttcp dport @ports drop\n"
+		"\t}\n}\n"), "%s", buf);
+	free(buf);
 }
 
 void test_secret_never_in_error(void)
@@ -261,6 +342,63 @@ void test_plan_base_name_required(void)
 
 static char root[256], state[300];
 
+/*
+ * Stands in for nft: logs its arguments, and the ruleset of -f, to nft.log.
+ * Exits with the number in nft.rc (default 0); when that is not 0 it prints
+ * the kernel's "does not exist" error, as nft does for a missing table.
+ */
+static void fake_nft(void)
+{
+	char	p[512];
+	FILE	*fp;
+
+	snprintf(p, sizeof(p), "%s/nft", root);
+	fp = fopen(p, "w");
+	TEST_ASSERT(fp != NULL);
+	fprintf(fp,
+		"#!/bin/sh\n"
+		"d=%s\n"
+		"echo \"ARGS $*\" >> $d/nft.log\n"
+		"[ \"$1\" = -f ] && cat \"$2\" >> $d/nft.log\n"
+		"rc=$(cat $d/nft.rc 2>/dev/null || echo 0)\n"
+		"[ $rc = 0 ] || echo 'Error: No such file or directory' >&2\n"
+		"exit $rc\n", root);
+	fclose(fp);
+	chmod(p, 0755);
+	snprintf(fab_nft_path, sizeof(fab_nft_path), "%s", p);
+}
+
+static void set_nft_rc(const char *rc)
+{
+	char	p[512];
+	FILE	*fp;
+
+	snprintf(p, sizeof(p), "%s/nft.rc", root);
+	fp = fopen(p, "w");
+	TEST_ASSERT(fp != NULL);
+	fputs(rc, fp);
+	fclose(fp);
+}
+
+/* nft.log, emptied after reading */
+static char *nft_log(void)
+{
+	static char	log[16384];
+	char		p[512];
+	FILE		*fp;
+	size_t		n = 0;
+
+	snprintf(p, sizeof(p), "%s/nft.log", root);
+	fp = fopen(p, "r");
+	if (fp) {
+		n = fread(log, 1, sizeof(log) - 1, fp);
+		fclose(fp);
+		unlink(p);
+	}
+	log[n] = '\0';
+	return log;
+}
+
 static void fake_setup(void)
 {
 	const char *bs[] = { "lib10", "tape11", "tape12", "lib30", "tape31" };
@@ -274,6 +412,7 @@ static void fake_setup(void)
 	snprintf(fab_state_path, sizeof(fab_state_path), "%s", state);
 	cfs_fake = 1;
 	fab_wait_seconds = 0;
+	fake_nft();
 
 	/* The handler's backstores, enabled */
 	for (i = 0; i < sizeof(bs) / sizeof(bs[0]); i++) {
@@ -404,7 +543,7 @@ void test_apply_builds_tree(void)
 		    "%s", err);
 	TEST_CHECK(exists("iscsi/%s/tpgt_1/acls/%s/lun_1/lun", W10, I2));
 
-	TEST_CHECK(fab_remove(&fabric_iscsi, &conf) == 0);
+	TEST_CHECK(fab_remove(&fabric_iscsi, &conf, err, sizeof(err)) == 0);
 	TEST_CHECK(!exists("iscsi/%s%s", W10, ""));
 	TEST_CHECK(!exists("iscsi/%s%s", W30, ""));
 	/* Backstores belong to the handler and stay */
@@ -446,7 +585,7 @@ void test_apply_reconciles(void)
 
 	/* remove with an empty configuration still uses the state file */
 	memset(&conf, 0, sizeof(conf));
-	TEST_CHECK(fab_remove(&fabric_iscsi, &conf) == 0);
+	TEST_CHECK(fab_remove(&fabric_iscsi, &conf, err, sizeof(err)) == 0);
 	TEST_CHECK(!exists("iscsi/%s%s", W10, ""));
 	fake_teardown();
 }
@@ -464,7 +603,7 @@ void test_apply_prunes_lun(void)
 	TEST_CHECK(!exists("iscsi/%s/tpgt_1/lun/lun_2%s", W10, ""));
 	TEST_CHECK(!exists("iscsi/%s/tpgt_1/acls/%s/lun_2", W10, I1));
 	TEST_CHECK(exists("iscsi/%s/tpgt_1/acls/%s/lun_1/lun", W10, I1));
-	TEST_CHECK(fab_remove(&fabric_iscsi, &conf) == 0);
+	TEST_CHECK(fab_remove(&fabric_iscsi, &conf, err, sizeof(err)) == 0);
 	fake_teardown();
 }
 
@@ -521,7 +660,7 @@ void test_apply_lun_moves_backstore(void)
 		    "mapped LUN 1 was not rebuilt");
 	TEST_CHECK(links_to("iscsi/%s/tpgt_1/acls/%s/lun_1/lun", W10, I1, "lun_1"));
 	TEST_CHECK(links_to("iscsi/%s/tpgt_1/acls/%s/lun_2/lun", W10, I2, "lun_2"));
-	TEST_CHECK(fab_remove(&fabric_iscsi, &conf) == 0);
+	TEST_CHECK(fab_remove(&fabric_iscsi, &conf, err, sizeof(err)) == 0);
 	fake_teardown();
 }
 
@@ -553,7 +692,7 @@ void test_apply_keeps_unremovable_stale_target(void)
 	/* Still owned: once it can go, remove with no configuration takes it */
 	unlink(blocker);
 	memset(&empty, 0, sizeof(empty));
-	TEST_CHECK(fab_remove(&fabric_iscsi, &empty) == 0);
+	TEST_CHECK(fab_remove(&fabric_iscsi, &empty, err, sizeof(err)) == 0);
 	TEST_CHECK_(!exists("iscsi/%s%s", W30, ""),
 		    "stale target dropped from the state file");
 	TEST_CHECK(!exists("iscsi/%s%s", W10, ""));
@@ -596,7 +735,181 @@ void test_status_json(void)
 	TEST_CHECK(strstr(buf, "\"stale\":[]") != NULL);
 	TEST_MSG("%s", buf);
 	free(buf);
-	TEST_CHECK(fab_remove(&fabric_iscsi, &conf) == 0);
+	TEST_CHECK(fab_remove(&fabric_iscsi, &conf, err, sizeof(err)) == 0);
+	fake_teardown();
+}
+
+static const char CONF_NET[] =
+	"iSCSI:\n"
+	" Portal: 192.0.2.10:3260\n"
+	" Allowed network: 192.0.2.0/24\n"
+	" Base name: " BASE "\n"
+	"iSCSI target: 10\n"
+	" Initiator name: " I1 "\n";
+
+#define NFT_DELETE	"ARGS delete table inet mhvtl_fabrics\n"
+
+void test_apply_firewall(void)
+{
+	const char *moved =
+		"iSCSI:\n"
+		" Portal: 192.0.2.10:3261\n"
+		" Allowed network: 198.51.100.0/24\n"
+		" Base name: " BASE "\n"
+		"iSCSI target: 10\n"
+		" Initiator name: " I1 "\n";
+	char	*log, *second, *buf = NULL;
+	size_t	 len = 0;
+	FILE	*out;
+
+	fake_setup();
+	TEST_ASSERT(plan(CONF_NET, &conf, err, sizeof(err)) == 0);
+	TEST_ASSERT_(fab_apply(&fabric_iscsi, &conf, err, sizeof(err)) == 0,
+		     "%s", err);
+	log = nft_log();
+	TEST_CHECK_(!strncmp(log, "ARGS -f ", 8) &&
+		    strstr(log, "elements = { 3260 }") &&
+		    strstr(log, "elements = { 192.0.2.0/24 }") &&
+		    !strstr(strstr(log, "ARGS") + 1, "ARGS"), "%s", log);
+
+	out = open_memstream(&buf, &len);
+	fab_status(out, &fabric_iscsi, &conf);
+	fclose(out);
+	TEST_CHECK_(strstr(buf, "\"stale\":[],\"allowed_networks\":[\"192.0.2.0/24\"],"
+			   "\"firewall_loaded\":true}\n") != NULL, "%s", buf);
+	free(buf);
+	nft_log();
+
+	/* A moved portal: both ports while apply runs, then only the new one */
+	TEST_ASSERT(plan(moved, &conf, err, sizeof(err)) == 0);
+	TEST_ASSERT_(fab_apply(&fabric_iscsi, &conf, err, sizeof(err)) == 0,
+		     "%s", err);
+	log = nft_log();
+	second = strstr(log + 1, "ARGS -f ");
+	TEST_ASSERT_(second != NULL, "%s", log);
+	*second++ = '\0';
+	TEST_CHECK_(strstr(log, "elements = { 3261, 3260 }") &&
+		    strstr(log, "elements = { 198.51.100.0/24 }"), "%s", log);
+	TEST_CHECK_(strstr(second, "elements = { 3261 }") != NULL, "%s", second);
+
+	/* remove deletes the table once the targets are gone */
+	TEST_CHECK_(fab_remove(&fabric_iscsi, &conf, err, sizeof(err)) == 0,
+		    "%s", err);
+	TEST_CHECK_(!strcmp(nft_log(), NFT_DELETE), "remove");
+	TEST_CHECK(!exists("iscsi/%s%s", W10, ""));
+	fake_teardown();
+}
+
+void test_remove_keeps_firewall_for_stuck_target(void)
+{
+	char blocker[1024];
+
+	fake_setup();
+	TEST_ASSERT(plan(CONF_NET, &conf, err, sizeof(err)) == 0);
+	TEST_ASSERT(fab_apply(&fabric_iscsi, &conf, err, sizeof(err)) == 0);
+	nft_log();
+
+	snprintf(blocker, sizeof(blocker), "%s/iscsi/%s/tpgt_1/blocker",
+		 cfs_root, W10);
+	TEST_ASSERT(symlink("/", blocker) == 0);
+	TEST_CHECK(fab_remove(&fabric_iscsi, &conf, err, sizeof(err)) != 0);
+	TEST_CHECK_(!strcmp(nft_log(), ""), "table deleted with a target left");
+
+	unlink(blocker);
+	TEST_CHECK(fab_remove(&fabric_iscsi, &conf, err, sizeof(err)) == 0);
+	TEST_CHECK(!strcmp(nft_log(), NFT_DELETE));
+	fake_teardown();
+}
+
+void test_apply_fails_without_firewall(void)
+{
+	fake_setup();
+	TEST_ASSERT(plan(CONF_NET, &conf, err, sizeof(err)) == 0);
+
+	/* nft not installed: nothing created, and nothing recorded, so
+	 * remove does not need nft */
+	unlink(fab_nft_path);
+	TEST_CHECK(fab_apply(&fabric_iscsi, &conf, err, sizeof(err)) != 0);
+	TEST_CHECK_(strstr(err, "install nftables") != NULL, "error: %s", err);
+	TEST_CHECK(!exists("iscsi/%s%s", W10, ""));
+	TEST_CHECK_(fab_remove(&fabric_iscsi, &conf, err, sizeof(err)) == 0,
+		    "%s", err);
+
+	/* nft refuses the table */
+	fake_nft();
+	set_nft_rc("1");
+	TEST_CHECK(fab_apply(&fabric_iscsi, &conf, err, sizeof(err)) != 0);
+	TEST_CHECK_(strstr(err, "nft") != NULL, "error: %s", err);
+	TEST_CHECK(!exists("iscsi/%s%s", W10, ""));
+
+	/* Once a table was loaded, a vanished nft does not untrack it */
+	set_nft_rc("0");
+	TEST_ASSERT(fab_apply(&fabric_iscsi, &conf, err, sizeof(err)) == 0);
+	unlink(fab_nft_path);
+	TEST_CHECK(fab_apply(&fabric_iscsi, &conf, err, sizeof(err)) != 0);
+	TEST_CHECK(fab_remove(&fabric_iscsi, &conf, err, sizeof(err)) != 0);
+	fake_nft();
+	nft_log();
+	TEST_CHECK_(fab_remove(&fabric_iscsi, &conf, err, sizeof(err)) == 0,
+		    "%s", err);
+	TEST_CHECK(strstr(nft_log(), NFT_DELETE) != NULL);
+	fake_teardown();
+}
+
+void test_no_networks_no_nft(void)
+{
+	char	*buf = NULL;
+	size_t	 len = 0;
+	FILE	*out;
+
+	/* Without Allowed network, apply, status and remove never run nft */
+	fake_setup();
+	TEST_ASSERT(plan(CONF_TWO, &conf, err, sizeof(err)) == 0);
+	TEST_ASSERT(fab_apply(&fabric_iscsi, &conf, err, sizeof(err)) == 0);
+	out = open_memstream(&buf, &len);
+	fab_status(out, &fabric_iscsi, &conf);
+	fclose(out);
+	TEST_CHECK_(strstr(buf, "firewall") == NULL, "%s", buf);
+	free(buf);
+	TEST_CHECK(fab_remove(&fabric_iscsi, &conf, err, sizeof(err)) == 0);
+	TEST_CHECK_(!strcmp(nft_log(), ""), "nft ran");
+
+	/* ... except once, to delete the table an earlier apply loaded */
+	TEST_ASSERT(plan(CONF_NET, &conf, err, sizeof(err)) == 0);
+	TEST_ASSERT(fab_apply(&fabric_iscsi, &conf, err, sizeof(err)) == 0);
+	nft_log();
+	TEST_ASSERT(plan(CONF_TWO, &conf, err, sizeof(err)) == 0);
+	TEST_ASSERT(fab_apply(&fabric_iscsi, &conf, err, sizeof(err)) == 0);
+	TEST_CHECK(!strcmp(nft_log(), NFT_DELETE));
+	TEST_ASSERT(fab_apply(&fabric_iscsi, &conf, err, sizeof(err)) == 0);
+	TEST_CHECK_(!strcmp(nft_log(), ""), "nft ran again");
+	TEST_CHECK(fab_remove(&fabric_iscsi, &conf, err, sizeof(err)) == 0);
+	fake_teardown();
+}
+
+void test_state_records_firewall_first(void)
+{
+	char	p[1024], line[128] = "";
+	FILE	*fp;
+
+	fake_setup();
+	TEST_ASSERT(plan(CONF_NET, &conf, err, sizeof(err)) == 0);
+
+	/* The state cannot be written: nothing is loaded without the record */
+	snprintf(p, sizeof(p), "%s.tmp", state);
+	TEST_ASSERT(mkdir(p, 0755) == 0);
+	TEST_CHECK(fab_apply(&fabric_iscsi, &conf, err, sizeof(err)) != 0);
+	TEST_CHECK_(!strcmp(nft_log(), ""), "nft ran without the state record");
+	rmdir(p);
+
+	/* The record comes first, ahead of any number of targets */
+	TEST_ASSERT(fab_apply(&fabric_iscsi, &conf, err, sizeof(err)) == 0);
+	fp = fopen(state, "r");
+	TEST_ASSERT(fp != NULL);
+	TEST_CHECK(fgets(line, sizeof(line), fp) != NULL);
+	fclose(fp);
+	TEST_CHECK_(!strcmp(line, "nft mhvtl_fabrics\n"), "first line: %s", line);
+	TEST_CHECK(fab_remove(&fabric_iscsi, &conf, err, sizeof(err)) == 0);
 	fake_teardown();
 }
 
@@ -605,6 +918,8 @@ TEST_LIST = {
 	{ "parse_field_names_are_loose", test_parse_field_names_are_loose },
 	{ "parse_errors", test_parse_errors },
 	{ "parse_portals_that_coexist", test_parse_portals_that_coexist },
+	{ "parse_allowed_networks", test_parse_allowed_networks },
+	{ "nft_ruleset", test_nft_ruleset },
 	{ "secret_never_in_error", test_secret_never_in_error },
 	{ "plan_library", test_plan_library },
 	{ "plan_errors", test_plan_errors },
@@ -616,5 +931,10 @@ TEST_LIST = {
 	{ "apply_keeps_unremovable_stale_target", test_apply_keeps_unremovable_stale_target },
 	{ "apply_waits_for_backstore", test_apply_waits_for_backstore },
 	{ "status_json", test_status_json },
+	{ "apply_firewall", test_apply_firewall },
+	{ "remove_keeps_firewall_for_stuck_target", test_remove_keeps_firewall_for_stuck_target },
+	{ "apply_fails_without_firewall", test_apply_fails_without_firewall },
+	{ "no_networks_no_nft", test_no_networks_no_nft },
+	{ "state_records_firewall_first", test_state_records_firewall_first },
 	{ NULL, NULL }
 };

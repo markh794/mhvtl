@@ -8,6 +8,8 @@ After=mhvtl.target mhvtl-tcmu-handler.service
 # The backstores belong to the handler: when it stops or restarts, the
 # targets linking to them must go first and come back after it.
 PartOf=mhvtl.target mhvtl-tcmu-handler.service
+# Its "flush ruleset" would delete the Allowed network table loaded here
+After=nftables.service
 ConditionPathExists=@CONF_PATH@/fabrics.conf
 
 [Service]
@@ -28,13 +30,14 @@ TimeoutStartSec=300
 # Writes only configfs and its state in /run/mhvtl. ProtectKernelTunables
 # must stay off: it would make /sys, and so /sys/kernel/config, read-only.
 # CAP_SYS_ADMIN: LIO's ACL auth attributes check capable(CAP_SYS_ADMIN).
+# CAP_NET_ADMIN: nft, for the "Allowed network" table (nfnetlink requires it).
 RuntimeDirectory=mhvtl
 RuntimeDirectoryPreserve=yes
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
 NoNewPrivileges=yes
-CapabilityBoundingSet=CAP_SYS_ADMIN CAP_DAC_OVERRIDE
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_DAC_OVERRIDE CAP_NET_ADMIN
 RestrictNamespaces=yes
 RestrictRealtime=yes
 RestrictSUIDSGID=yes

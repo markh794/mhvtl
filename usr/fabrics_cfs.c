@@ -406,6 +406,7 @@ static int wait_backstores(const struct fab_conf *conf, char *errbuf,
 struct owned {
 	int	n;
 	char	wwn[FAB_MAX_TARGETS * 2][FAB_NAME_MAX];
+	int	fw;	/* this tool loaded the nftables table */
 };
 
 static int conf_has_wwn(const struct fab_conf *conf, const char *wwn)
@@ -437,13 +438,15 @@ static void state_read(const struct fabric_ops *ops, struct owned *o)
 	FILE	*fp = open_nofollow(fab_state_path, O_RDONLY, "r");
 	char	 fabric[32], wwn[FAB_NAME_MAX];
 
-	o->n = 0;
+	o->n = o->fw = 0;
 	if (!fp)
 		return;
 	while (o->n < (int)(sizeof(o->wwn) / sizeof(o->wwn[0])) &&
 	       fscanf(fp, "%31s %223s", fabric, wwn) == 2)
 		if (!strcmp(fabric, ops->name) && fab_valid_iscsi_name(wwn))
 			strcpy(o->wwn[o->n++], wwn);
+		else if (!strcmp(fabric, "nft") && !strcmp(wwn, FAB_NFT_TABLE))
+			o->fw = 1;
 	fclose(fp);
 }
 
@@ -456,10 +459,11 @@ static int target_exists(const struct fabric_ops *ops, const char *wwn)
 
 /*
  * Record the configured targets, plus any owned target that is still in
- * configfs although it should be gone, so a later remove retries it.
+ * configfs although it should be gone, so a later remove retries it, and
+ * whether the nftables table may be loaded.
  */
 static int state_write(const struct fabric_ops *ops, const struct fab_conf *conf,
-		       const struct owned *old)
+		       const struct owned *old, int fw)
 {
 	char	 tmp[PATHLEN];
 	FILE	*fp;
@@ -471,6 +475,9 @@ static int state_write(const struct fabric_ops *ops, const struct fab_conf *conf
 	fp = open_nofollow(tmp, O_WRONLY | O_CREAT | O_EXCL, "w");
 	if (!fp)
 		return -1;
+	/* First, so state_read() sees it whatever the number of targets */
+	if (fw)
+		fprintf(fp, "nft %s\n", FAB_NFT_TABLE);
 	for (i = 0; i < conf->n_targets; i++)
 		fprintf(fp, "%s %s\n", ops->name, conf->targets[i].wwn);
 	for (i = 0; old && i < old->n; i++)
@@ -527,7 +534,8 @@ static void remove_target(const struct fabric_ops *ops, const char *wwn)
 	cfs_rmdir(tgt);
 }
 
-int fab_remove(const struct fabric_ops *ops, const struct fab_conf *conf)
+int fab_remove(const struct fabric_ops *ops, const struct fab_conf *conf,
+	       char *errbuf, size_t errlen)
 {
 	struct owned	o;
 	int		i, ret = 0;
@@ -544,12 +552,74 @@ int fab_remove(const struct fabric_ops *ops, const struct fab_conf *conf)
 	for (i = 0; i < conf->n_targets; i++)
 		if (target_exists(ops, conf->targets[i].wwn))
 			ret = -1;
-	if (!ret)
-		unlink(fab_state_path);
-	return ret;
+	/* A target left behind keeps the nftables table */
+	if (ret) {
+		set_err(errbuf, errlen, "targets left behind");
+		return -1;
+	}
+	if (o.fw && fab_firewall_remove(errbuf, errlen))
+		return -1;
+	unlink(fab_state_path);
+	return 0;
 }
 
 /* ---- apply ---- */
+
+/*
+ * Add the ports of the portals live under the targets this tool manages to
+ * ports[0..n), so a reload that moves a portal keeps the old port filtered
+ * until apply has removed it. Fails rather than leave a live port out.
+ */
+static int live_ports(const struct fabric_ops *ops, const struct fab_conf *conf,
+		      const struct owned *o, int *ports, int n,
+		      char *errbuf, size_t errlen)
+{
+	int i, k;
+
+	for (i = 0; i < o->n + conf->n_targets; i++) {
+		const char	*wwn = i < o->n ? o->wwn[i] :
+					   conf->targets[i - o->n].wwn;
+		char		 p[PATHLEN];
+		DIR		*d;
+		struct dirent	*e;
+
+		if (mkpath(p, "%s/%s/%s/" TPG "/np", cfs_root, ops->name, wwn) ||
+		    (!(d = opendir(p)) && errno != ENOENT)) {
+			set_err(errbuf, errlen, "cannot list the portals of %s: %s",
+				wwn, strerror(errno));
+			return -1;
+		}
+		if (!d)
+			continue;
+		while ((errno = 0, e = readdir(d))) {
+			const char	*c = strrchr(e->d_name, ':');
+			long		 port;
+
+			if (e->d_name[0] == '.' || !c)
+				continue;
+			port = strtol(c + 1, NULL, 10);
+			for (k = 0; k < n && ports[k] != port; k++)
+				;
+			if (k < n)
+				continue;
+			if (n == FAB_MAX_PORTS) {
+				closedir(d);
+				set_err(errbuf, errlen,
+					"more than %d portal ports live", FAB_MAX_PORTS);
+				return -1;
+			}
+			ports[n++] = (int)port;
+		}
+		if (errno) {
+			set_err(errbuf, errlen, "cannot list the portals of %s: %s",
+				wwn, strerror(errno));
+			closedir(d);
+			return -1;
+		}
+		closedir(d);
+	}
+	return n;
+}
 
 /* Remove mapped LUN <lun> from every ACL of tpg */
 static void drop_mapped_lun(const char *tpg, unsigned lun)
@@ -687,12 +757,26 @@ static int apply_target(const struct fabric_ops *ops, const struct fab_target *t
 	return 0;
 }
 
+/* Directory of the state file, where the nftables ruleset is written */
+static void state_dir(char *dir)
+{
+	char *slash;
+
+	snprintf(dir, PATHLEN, "%s", fab_state_path);
+	slash = strrchr(dir, '/');
+	if (slash)
+		*slash = '\0';
+	else
+		strcpy(dir, ".");
+}
+
 int fab_apply(const struct fabric_ops *ops, const struct fab_conf *conf,
 	      char *errbuf, size_t errlen)
 {
 	struct owned	o;
-	char		p[PATHLEN];
-	int		i;
+	char		p[PATHLEN], dir[PATHLEN];
+	int		ports[FAB_MAX_PORTS], left[FAB_MAX_PORTS];
+	int		n_new = 0, n_all = 0, i, r;
 
 	if (wait_backstores(conf, errbuf, errlen))
 		return -1;
@@ -710,16 +794,60 @@ int fab_apply(const struct fabric_ops *ops, const struct fab_conf *conf,
 			remove_target(ops, o.wwn[i]);
 
 	/* Record ownership before creating anything, so remove finds a target
-	 * even when apply fails half way */
-	if (state_write(ops, conf, &o)) {
+	 * even when apply fails half way, and the table before it is loaded */
+	if (state_write(ops, conf, &o, conf->n_networks || o.fw)) {
 		set_err(errbuf, errlen, "cannot write %s: %s", fab_state_path,
 			strerror(errno));
 		return -1;
 	}
 
+	/*
+	 * Load the filter before any target is created or enabled. Until
+	 * apply has moved them, the ports of the portals live now stay
+	 * filtered too. Without networks, nft runs only to delete a table an
+	 * earlier apply loaded.
+	 */
+	state_dir(dir);
+	if (conf->n_networks) {
+		n_new = fab_ports(conf, ports, FAB_MAX_PORTS);
+		memcpy(left, ports, sizeof(left));
+		n_all = live_ports(ops, conf, &o, ports, n_new, errbuf, errlen);
+		if (n_all < 0)
+			return -1;
+		r = fab_firewall_load(dir, conf, ports, n_all, errbuf, errlen);
+		/* Without nft nothing was loaded: don't record a table that
+		 * never was, or remove would need nft forever */
+		if (r == -2 && !o.fw && state_write(ops, conf, &o, 0)) {
+			size_t len = strlen(errbuf);
+
+			snprintf(errbuf + len, errlen - len,
+				 "; cannot clear the table record in %s, so remove will need nft",
+				 fab_state_path);
+		}
+		if (r)
+			return -1;
+	} else if (o.fw) {
+		if (fab_firewall_remove(errbuf, errlen))
+			return -1;
+		if (state_write(ops, conf, &o, 0)) {
+			set_err(errbuf, errlen, "cannot write %s: %s",
+				fab_state_path, strerror(errno));
+			return -1;
+		}
+	}
+
 	for (i = 0; i < conf->n_targets; i++)
 		if (apply_target(ops, &conf->targets[i], conf, errbuf, errlen))
 			return -1;
+
+	/* Narrow the filter to the ports still in use */
+	if (conf->n_networks) {
+		int n_left = live_ports(ops, conf, &o, left, n_new, errbuf, errlen);
+
+		if (n_left < 0 || (n_left != n_all &&
+		    fab_firewall_load(dir, conf, left, n_left, errbuf, errlen)))
+			return -1;
+	}
 	return 0;
 }
 
@@ -812,7 +940,7 @@ void fab_status(FILE *out, const struct fabric_ops *ops,
 		const struct fab_conf *conf)
 {
 	struct owned	o;
-	int		i, n = 0;
+	int		i, n = 0, fw;
 
 	fprintf(out, "{\"fabric\":");
 	json_str(out, ops->name);
@@ -830,7 +958,24 @@ void fab_status(FILE *out, const struct fabric_ops *ops,
 		fputs(n++ ? "," : "", out);
 		json_str(out, o.wwn[i]);
 	}
-	fputs("]}\n", out);
+	fputc(']', out);
+	/* nft only for those who use it: networks set, or a table to delete */
+	if (conf->n_networks || o.fw) {
+		fputs(",\"allowed_networks\":[", out);
+		for (i = 0; i < conf->n_networks; i++) {
+			char net[FAB_ADDR_MAX + 8];
+
+			snprintf(net, sizeof(net), "%s/%d",
+				 conf->networks[i].addr,
+				 conf->networks[i].prefix);
+			fputs(i ? "," : "", out);
+			json_str(out, net);
+		}
+		fw = fab_firewall_loaded();
+		fprintf(out, "],\"firewall_loaded\":%s",
+			fw > 0 ? "true" : fw ? "null" : "false");
+	}
+	fputs("}\n", out);
 }
 
 /* ---- iSCSI ---- */

@@ -138,7 +138,10 @@ static int valid_chap(const char *s)
 	return 1;
 }
 
-/* "192.0.2.10", "192.0.2.10:3260", "[2001:db8::1]:3260" or "[2001:db8::1]" */
+/*
+ * "192.0.2.10", "192.0.2.10:3260", "[2001:db8::1]:3260" or "[2001:db8::1]".
+ * Returns 0, -1 when malformed, -2 for an IPv4-mapped IPv6 address.
+ */
 static int parse_portal(const char *s, struct fab_portal *p)
 {
 	char		 buf[FAB_ADDR_MAX + 8], *port = NULL, *end;
@@ -161,7 +164,8 @@ static int parse_portal(const char *s, struct fab_portal *p)
 			return -1;
 		if (inet_pton(AF_INET6, buf + 1, a) != 1)
 			return -1;
-		strcpy(p->addr, buf + 1);
+		if (IN6_IS_ADDR_V4MAPPED((struct in6_addr *)a))
+			return -2;
 		p->ipv6 = 1;
 	} else {
 		port = strchr(buf, ':');
@@ -169,9 +173,11 @@ static int parse_portal(const char *s, struct fab_portal *p)
 			*port++ = '\0';
 		if (inet_pton(AF_INET, buf, a) != 1)
 			return -1;
-		strcpy(p->addr, buf);
 		p->ipv6 = 0;
 	}
+	/* Canonical, so "[::0]" is the wildcard "::" for portal_any() */
+	if (!inet_ntop(p->ipv6 ? AF_INET6 : AF_INET, a, p->addr, sizeof(p->addr)))
+		return -1;
 
 	p->port = 3260;		/* RFC 7143 section 15: the IANA iSCSI port */
 	if (port) {
@@ -183,6 +189,7 @@ static int parse_portal(const char *s, struct fab_portal *p)
 	return 0;
 }
 
+/* p->addr is canonical (inet_ntop), so one spelling per wildcard */
 static int portal_any(const struct fab_portal *p)
 {
 	return !strcmp(p->addr, p->ipv6 ? "::" : "0.0.0.0");
@@ -207,6 +214,66 @@ static int portal_conflict(const struct fab_conf *conf, const struct fab_portal 
 	return 0;
 }
 
+/*
+ * "192.0.2.0/24", "2001:db8::/32", or a bare address (/32, /128). Host bits
+ * set are refused (more likely a typo than an intent), and so is
+ * ::ffff:0:0/96: IPv4 traffic is matched as IPv4, never as mapped.
+ */
+static int add_network(struct fab_conf *conf, const char *value, int line,
+		       char *errbuf, size_t errlen)
+{
+	struct fab_network	*net = &conf->networks[conf->n_networks];
+	unsigned char		 a[16] = { 0 };
+	char			 buf[FAB_ADDR_MAX + 8], *slash, *end = NULL;
+	long			 prefix;
+	int			 bits, i;
+
+	if (conf->n_networks == FAB_MAX_NETWORKS) {
+		set_err(errbuf, errlen, line, "more than %d allowed networks",
+			FAB_MAX_NETWORKS);
+		return -1;
+	}
+	snprintf(buf, sizeof(buf), "%s", value);
+	slash = strchr(buf, '/');
+	if (slash)
+		*slash++ = '\0';
+	net->ipv6 = inet_pton(AF_INET, buf, a) != 1;
+	bits = net->ipv6 ? 128 : 32;
+	prefix = slash && isdigit((unsigned char)*slash) ?
+		 strtol(slash, &end, 10) : slash ? -1 : bits;
+	net->prefix = prefix >= 0 && prefix <= bits ? (int)prefix : -1;
+	if (strlen(value) >= sizeof(buf) || (end && *end) || net->prefix < 0 ||
+	    (net->ipv6 && inet_pton(AF_INET6, buf, a) != 1) ||
+	    !inet_ntop(net->ipv6 ? AF_INET6 : AF_INET, a, net->addr,
+		       sizeof(net->addr))) {
+		set_err(errbuf, errlen, line,
+			"allowed network '%s' is not ADDRESS[/PREFIX]", value);
+		return -1;
+	}
+	for (i = net->prefix; i < bits; i++)
+		if (a[i / 8] & (0x80 >> (i % 8))) {
+			set_err(errbuf, errlen, line,
+				"allowed network '%s' has host bits set", value);
+			return -1;
+		}
+	if (net->ipv6 && IN6_IS_ADDR_V4MAPPED((struct in6_addr *)a)) {
+		set_err(errbuf, errlen, line,
+			"allowed network '%s' is IPv4-mapped; write the IPv4 network",
+			value);
+		return -1;
+	}
+	for (i = 0; i < conf->n_networks; i++)
+		if (conf->networks[i].prefix == net->prefix &&
+		    !strcmp(conf->networks[i].addr, net->addr)) {
+			set_err(errbuf, errlen, line,
+				"allowed network %s/%d is listed twice",
+				net->addr, net->prefix);
+			return -1;
+		}
+	conf->n_networks++;
+	return 0;
+}
+
 static int parse_id(const char *s, long *id)
 {
 	char *end;
@@ -220,6 +287,7 @@ static int iscsi_field(struct fab_conf *conf, const char *name, char *value,
 {
 	if (!strcmp(name, "portal")) {
 		struct fab_portal *p;
+		int r;
 
 		if (conf->n_portals == FAB_MAX_PORTALS) {
 			set_err(errbuf, errlen, line, "more than %d portals",
@@ -227,7 +295,14 @@ static int iscsi_field(struct fab_conf *conf, const char *name, char *value,
 			return -1;
 		}
 		p = &conf->portals[conf->n_portals];
-		if (parse_portal(value, p) < 0) {
+		r = parse_portal(value, p);
+		if (r == -2) {
+			set_err(errbuf, errlen, line,
+				"portal '%s' is IPv4-mapped; write the IPv4 address",
+				value);
+			return -1;
+		}
+		if (r < 0) {
 			set_err(errbuf, errlen, line,
 				"portal '%s' is not ADDRESS[:PORT] or [IPv6]:PORT",
 				value);
@@ -242,6 +317,8 @@ static int iscsi_field(struct fab_conf *conf, const char *name, char *value,
 		conf->n_portals++;
 		return 0;
 	}
+	if (!strcmp(name, "allowed network"))
+		return add_network(conf, value, line, errbuf, errlen);
 	if (!strcmp(name, "base name")) {
 		if (!fab_valid_iscsi_name(value)) {
 			set_err(errbuf, errlen, line,

@@ -140,6 +140,26 @@ static int load(const char *conf_path, const char *dev_path,
 		n++;
 	}
 	conf->n_targets = n;
+
+	/* A family without an allowed network gets only local connections;
+	 * a [::] portal takes IPv4 too, unless net.ipv6.bindv6only is set */
+	if (!quiet && conf->n_networks) {
+		int v4 = !conf->n_portals, v6 = 0, has4 = 0, has6 = 0;
+
+		for (i = 0; i < conf->n_portals; i++) {
+			v6 |= conf->portals[i].ipv6;
+			v4 |= !conf->portals[i].ipv6 ||
+			      !strcmp(conf->portals[i].addr, "::");
+		}
+		for (i = 0; i < conf->n_networks; i++) {
+			has6 |= conf->networks[i].ipv6;
+			has4 |= !conf->networks[i].ipv6;
+		}
+		if ((v4 && !has4) || (v6 && !has6))
+			fprintf(stderr,
+				"%s: no %s Allowed network; such connections to the portals are dropped unless local\n",
+				conf_path, v4 && !has4 ? "IPv4" : "IPv6");
+	}
 	return 0;
 }
 
@@ -152,6 +172,9 @@ static void print_plan(const struct fab_conf *conf)
 	for (i = 0; i < conf->n_portals; i++)
 		printf(conf->portals[i].ipv6 ? "portal [%s]:%d\n" : "portal %s:%d\n",
 		       conf->portals[i].addr, conf->portals[i].port);
+	for (i = 0; i < conf->n_networks; i++)
+		printf("allowed network %s/%d\n", conf->networks[i].addr,
+		       conf->networks[i].prefix);
 	for (i = 0; i < conf->n_targets; i++) {
 		const struct fab_target *t = &conf->targets[i];
 
@@ -241,6 +264,9 @@ int main(int argc, char *argv[])
 		env = getenv("MHVTL_FABRICS_STATE");
 		if (env)
 			snprintf(fab_state_path, sizeof(fab_state_path), "%s", env);
+		env = getenv("MHVTL_NFT");
+		if (env)
+			snprintf(fab_nft_path, sizeof(fab_nft_path), "%s", env);
 	}
 
 	conf = calloc(1, sizeof(*conf));
@@ -270,8 +296,10 @@ int main(int argc, char *argv[])
 		 * what to remove */
 		if (load(conf_path, dev_path, conf, 1))
 			memset(conf, 0, sizeof(*conf));
-		if ((lock = lock_state()) < 0 || fab_remove(&fabric_iscsi, conf)) {
-			fprintf(stderr, "remove left targets behind\n");
+		if ((lock = lock_state()) < 0) {
+			ret = 1;
+		} else if (fab_remove(&fabric_iscsi, conf, err, sizeof(err))) {
+			fprintf(stderr, "remove failed: %s\n", err);
 			ret = 1;
 		}
 	} else if (!strcmp(cmd, "status")) {

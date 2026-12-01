@@ -27,6 +27,13 @@ Address to listen on, repeatable. An IPv6 address goes in brackets, e.g.
 targets listen on \fB0.0.0.0:3260\fR. A wildcard address and a specific
 address of the same family cannot share a port.
 .TP
+.BI "Allowed network: " address [/ prefix ]
+Source network allowed to reach the portals, repeatable, IPv4
+(\fB192.0.2.0/24\fR) or IPv6 (\fB2001:db8::/32\fR); a bare address is one
+host. The host bits must be zero; IPv4-mapped addresses are refused here and
+in \fBPortal\fR. Overlapping networks are refused by nft at apply time.
+Without any, every address may connect. See \fBFIREWALL\fR.
+.TP
 .BI "Base name: " iqn
 Prefix of the target names. Required unless every \fBiSCSI target\fR record
 has a \fBTarget name\fR. There is no default: an iSCSI name's naming
@@ -67,15 +74,43 @@ An initiator name is an identity, not a credential: any host can claim it.
 Without CHAP, a listed name gets full read and write access to the tapes,
 so use CHAP unless the portals are on a trusted storage network.
 .PP
+\fBAllowed network\fR restricts by source address. That keeps hosts on
+other networks away from the portals, but an address is not a credential
+either: a host on an allowed network, or on the path to it, can use any
+address in it. Use CHAP as well.
+.PP
 The file must be owned by root (or the user running mhvtl-fabrics) and not
 writable by group or others. When it holds a secret it must be mode 0600.
 Otherwise it is refused.
+.SH FIREWALL
+With \fBAllowed network\fR set,
+.BR mhvtl-fabrics (1)
+loads the nftables table \fBinet mhvtl_fabrics\fR before it creates or
+enables any target, and fails without touching a target when \fBnft\fR is
+missing or rejects the table. Its input chain accepts loopback, accepts TCP
+to the portal ports from the allowed networks and drops other TCP to them.
+It matches ports, not addresses: every listener on a portal port is
+filtered, and a family without an Allowed network gets only local
+connections (a \fB[::]\fR portal also takes IPv4 unless
+\fBnet.ipv6.bindv6only\fR is set). Without Allowed network, nft is not
+used at all.
+.PP
+The table only drops: firewalld, ufw or any other nftables or iptables
+rules must still accept the portal port. There is no connection tracking
+rule, so removing a network cuts sessions already open from it.
+.PP
+\fBflush ruleset\fR, as at the top of \fI/etc/nftables.conf\fR when
+\fBnftables.service\fR starts or reloads, deletes the table and leaves the
+portals unfiltered; \fBstatus\fR then shows \fB"firewall_loaded":false\fR.
+Run \fBsystemctl reload mhvtl-fabrics\fR afterwards. The service starts
+after \fBnftables.service\fR for this reason.
 .SH EXAMPLE
 .nf
 VERSION: 1
 
 iSCSI:
  Portal: 192.0.2.10:3260
+ Allowed network: 192.0.2.0/24
  Base name: iqn.2003-01.org.linux-iscsi.vtl1:mhvtl
 
 iSCSI target: 10
@@ -85,4 +120,5 @@ iSCSI target: 10
 .fi
 .SH SEE ALSO
 .BR mhvtl-fabrics (1),
-.BR device.conf (5)
+.BR device.conf (5),
+.BR nft (8)
