@@ -123,12 +123,6 @@ static int load(const char *conf_path, const char *dev_path,
 	for (i = n = 0; i < conf->n_targets; i++) {
 		const struct fab_auth *a = &conf->targets[i].auth;
 
-		/* RFC 7143 section 9.2.1: a CHAP secret of at least 96 bits */
-		if (!quiet && ((a->secret[0] && strlen(a->secret) < 12) ||
-			       (a->mutual_secret[0] && strlen(a->mutual_secret) < 12)))
-			fprintf(stderr,
-				"%s: iSCSI target %ld: CHAP secret shorter than 12 characters; initiators may refuse it\n",
-				conf_path, conf->targets[i].id);
 		if ((!conf->targets[i].n_initiators) && (!conf->targets[i].demo_mode)) {
 			if (!quiet)
 				fprintf(stderr,
@@ -152,26 +146,8 @@ static int load(const char *conf_path, const char *dev_path,
 		n++;
 	}
 	conf->n_targets = n;
-
-	/* A family without an allowed network gets only local connections;
-	 * a [::] portal takes IPv4 too, unless net.ipv6.bindv6only is set */
-	if (!quiet && conf->n_networks) {
-		int v4 = !conf->n_portals, v6 = 0, has4 = 0, has6 = 0;
-
-		for (i = 0; i < conf->n_portals; i++) {
-			v6 |= conf->portals[i].ipv6;
-			v4 |= !conf->portals[i].ipv6 ||
-			      !strcmp(conf->portals[i].addr, "::");
-		}
-		for (i = 0; i < conf->n_networks; i++) {
-			has6 |= conf->networks[i].ipv6;
-			has4 |= !conf->networks[i].ipv6;
-		}
-		if ((v4 && !has4) || (v6 && !has6))
-			fprintf(stderr,
-				"%s: no %s Allowed network; such connections to the portals are dropped unless local\n",
-				conf_path, v4 && !has4 ? "IPv4" : "IPv6");
-	}
+	if (!quiet)
+		fab_conf_warn(conf, stderr, conf_path);
 	return 0;
 }
 
