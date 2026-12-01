@@ -56,6 +56,18 @@ Every initiator of this record must authenticate with CHAP.
 .BI "Mutual CHAP name: " name ", Mutual CHAP secret: " secret
 The target authenticates to the initiator too, with a secret that is no
 record's CHAP secret (RFC 7143 section 9.2.1).
+.TP
+.BI "Initiator CHAP name: " name ", Initiator CHAP secret: " secret
+.TQ
+.BI "Initiator mutual CHAP name: " name ", Initiator mutual CHAP secret: " secret
+Credentials of the nearest \fBInitiator name\fR line above them, written
+to that initiator's ACL only. An initiator with lines of its own uses only those,
+mutual CHAP included; the others use the record's \fBCHAP\fR and
+\fBMutual CHAP\fR fields. RFC 7143 section 9.2.1 says one secret should not
+authenticate several initiators, and a target should use a separate secret
+towards each initiator: with a shared secret any of them can pose as
+another. LIO turns CHAP on per target, so either every initiator of a
+record has CHAP, its own or the record's, or none has.
 .RE
 .PP
 Names must be lower case \fBiqn.\fR, \fBeui.\fR or \fBnaa.\fR names. CHAP
@@ -99,8 +111,11 @@ iSCSI:
 
 iSCSI target: 10
  Initiator name: iqn.2024-01.com.example:pbs1
- CHAP name: pbs1
- CHAP secret: change-me-0123
+  Initiator CHAP name: pbs1
+  Initiator CHAP secret: \fIoutput of openssl rand -base64 12\fR
+ Initiator name: iqn.2024-01.com.example:pbs2
+  Initiator CHAP name: pbs2
+  Initiator CHAP secret: \fIanother such secret\fR
 .fi
 .SH SEE ALSO
 .BR mhvtl-fabrics (1),

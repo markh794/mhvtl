@@ -41,11 +41,18 @@ iSCSI:
 #   Mutual CHAP name, Mutual CHAP secret:
 #                        the target authenticates too; the secret must
 #                        not be the CHAP secret of any record.
+#   Initiator CHAP name, Initiator CHAP secret,
+#   Initiator mutual CHAP name, Initiator mutual CHAP secret:
+#                        credentials of the Initiator name line above
+#                        them only; that initiator then ignores the
+#                        record's CHAP fields. Prefer these: with one
+#                        secret for several initiators, any of them can
+#                        pose as another (RFC 7143 section 9.2.1).
 #
 # An Initiator name is an identity, not a credential: any host on the network
 # can claim it. Without CHAP, a listed name gets full read and write access
 # to the tapes, so use CHAP unless the portal is on a trusted storage
-# network. CHAP applies to every initiator of the record.
+# network. Either every initiator of a record has CHAP or none has.
 #
 # Secrets shorter than 12 octets are refused. RFC 7143 section 9.2.1 requires
 # IPsec unless a secret holds 96 random bits, which a typed secret does not:

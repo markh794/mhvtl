@@ -272,6 +272,108 @@ void test_warn_short_secret(void)
 	w = warnings("iSCSI:\niSCSI target: 10\n Initiator name: iqn.2024-01.x:y\n"
 		     " CHAP name: a\n CHAP secret: abcdefghijklmnop\n");
 	TEST_CHECK_(strstr(w, "shorter") == NULL, "16 octets: %s", w);
+	w = warnings("iSCSI:\niSCSI target: 10\n Initiator name: iqn.2024-01.x:y\n"
+		     "  Initiator CHAP name: a\n  Initiator CHAP secret: abcdefghijklmno\n");
+	TEST_CHECK_(strstr(w, "target 10, initiator iqn.2024-01.x:y: CHAP secret shorter") != NULL,
+		    "initiator: %s", w);
+	/* No initiator falls back to the record's short secret */
+	w = warnings("iSCSI:\niSCSI target: 10\n CHAP name: r\n CHAP secret: abcdefghijklm\n"
+		     " Initiator name: iqn.2024-01.x:y\n"
+		     "  Initiator CHAP name: a\n  Initiator CHAP secret: abcdefghijklmnop\n");
+	TEST_CHECK_(strstr(w, "shorter") == NULL, "unused record secret: %s", w);
+}
+
+void test_per_initiator_chap(void)
+{
+	const char *s =
+		"iSCSI:\n"
+		"iSCSI target: 10\n"
+		" CHAP name: shared\n"
+		" CHAP secret: abcdefghijklmnop\n"
+		" Initiator name: iqn.2024-01.com.example:a\n"
+		"  Initiator CHAP name: a\n"
+		"  Initiator CHAP secret: aaaaaaaaaaaaaaaa\n"
+		"  Initiator mutual CHAP name: vtl\n"
+		"  Initiator mutual CHAP secret: tttttttttttttttt\n"
+		" Initiator name: iqn.2024-01.com.example:b\n"
+		" Initiator name: iqn.2024-01.com.example:c\n"
+		"  initiator chap NAME: c\n"
+		"  Initiator CHAP secret: cccccccccccccccc\n";
+	const struct fab_target *t;
+
+	TEST_ASSERT_(parse(s, &conf, err, sizeof(err)) == 0, "%s", err);
+	t = &conf.targets[0];
+	TEST_CHECK(!strcmp(fab_initiator_auth(t, 0)->name, "a"));
+	TEST_CHECK(!strcmp(fab_initiator_auth(t, 0)->mutual_secret, "tttttttttttttttt"));
+	/* No lines of its own: the record's */
+	TEST_CHECK(fab_initiator_auth(t, 1) == &t->auth);
+	TEST_CHECK(!strcmp(fab_initiator_auth(t, 1)->name, "shared"));
+	/* Own lines replace the record's completely, mutual CHAP included */
+	TEST_CHECK(!strcmp(fab_initiator_auth(t, 2)->secret, "cccccccccccccccc"));
+	TEST_CHECK(!fab_initiator_auth(t, 2)->mutual_name[0]);
+
+	/* Only per-initiator CHAP: still a secret, still CHAP */
+	TEST_CHECK_(parse("iSCSI:\niSCSI target: 10\n"
+			  " Initiator name: iqn.2024-01.com.example:a\n"
+			  "  Initiator CHAP name: a\n"
+			  "  Initiator CHAP secret: aaaaaaaaaaaaaaaa\n",
+			  &conf, err, sizeof(err)) == 0, "%s", err);
+	TEST_CHECK(conf.has_secret);
+}
+
+void test_per_initiator_chap_errors(void)
+{
+	expect_error("iSCSI:\niSCSI target: 10\n Initiator CHAP name: a\n"
+		     " Initiator CHAP secret: aaaaaaaaaaaaaaaa\n",
+		     "initiator CHAP before any Initiator name");
+	TEST_CHECK_(strstr(err, "Initiator name line") != NULL, "error: %s", err);
+	expect_error("iSCSI:\niSCSI target: 10\n Initiator name: iqn.2024-01.x:a\n"
+		     " Initiator CHAP name: a\n", "initiator CHAP name without secret");
+	expect_error("iSCSI:\niSCSI target: 10\n Initiator name: iqn.2024-01.x:a\n"
+		     " Initiator CHAP secret: aaaaaaaaaaa\n", "short initiator secret");
+	expect_error("iSCSI:\niSCSI target: 10\n CHAP name: r\n CHAP secret: rrrrrrrrrrrrrrrr\n"
+		     " Initiator name: iqn.2024-01.x:a\n"
+		     " Initiator mutual CHAP name: t\n"
+		     " Initiator mutual CHAP secret: tttttttttttttttt\n",
+		     "initiator mutual CHAP without CHAP");
+	TEST_CHECK_(strstr(err, "replace the record's") != NULL, "error: %s", err);
+	expect_error("iSCSI:\niSCSI target: 10\n Initiator name: iqn.2024-01.x:a\n"
+		     " Initiator CHAP nme: a\n", "typo in initiator CHAP field");
+	TEST_CHECK_(strstr(err, "unknown") != NULL, "error: %s", err);
+	/* LIO enables authentication per TPG: all initiators or none */
+	expect_error("iSCSI:\niSCSI target: 10\n"
+		     " Initiator name: iqn.2024-01.x:a\n"
+		     " Initiator name: iqn.2024-01.x:b\n"
+		     "  Initiator CHAP name: b\n"
+		     "  Initiator CHAP secret: bbbbbbbbbbbbbbbb\n",
+		     "one initiator with CHAP, one without");
+	TEST_CHECK_(strstr(err, "iqn.2024-01.x:b has CHAP and iqn.2024-01.x:a has none") != NULL,
+		    "error: %s", err);
+	/* RFC 7143 section 9.2.1 across initiators and records */
+	expect_error("iSCSI:\n"
+		     "iSCSI target: 10\n Initiator name: iqn.2024-01.x:a\n"
+		     "  Initiator CHAP name: a\n  Initiator CHAP secret: aaaaaaaaaaaaaaaa\n"
+		     "iSCSI target: 30\n Initiator name: iqn.2024-01.x:b\n"
+		     "  Initiator CHAP name: b\n  Initiator CHAP secret: bbbbbbbbbbbbbbbb\n"
+		     "  Initiator mutual CHAP name: t\n"
+		     "  Initiator mutual CHAP secret: aaaaaaaaaaaaaaaa\n",
+		     "initiator CHAP secret is another initiator's mutual secret");
+	expect_error("iSCSI:\n"
+		     "iSCSI target: 10\n CHAP name: r\n CHAP secret: rrrrrrrrrrrrrrrr\n"
+		     " Initiator name: iqn.2024-01.x:a\n"
+		     "  Initiator CHAP name: a\n  Initiator CHAP secret: aaaaaaaaaaaaaaaa\n"
+		     "  Initiator mutual CHAP name: t\n"
+		     "  Initiator mutual CHAP secret: rrrrrrrrrrrrrrrr\n"
+		     " Initiator name: iqn.2024-01.x:b\n",
+		     "initiator mutual secret is the record's CHAP secret");
+	/* Record lines every initiator overrides are not checked against */
+	TEST_CHECK_(parse("iSCSI:\n"
+			  "iSCSI target: 10\n CHAP name: r\n CHAP secret: rrrrrrrrrrrrrrrr\n"
+			  " Initiator name: iqn.2024-01.x:a\n"
+			  "  Initiator CHAP name: a\n  Initiator CHAP secret: aaaaaaaaaaaaaaaa\n"
+			  "  Initiator mutual CHAP name: t\n"
+			  "  Initiator mutual CHAP secret: rrrrrrrrrrrrrrrr\n",
+			  &conf, err, sizeof(err)) == 0, "%s", err);
 }
 
 void test_plan_library(void)
@@ -496,6 +598,53 @@ void test_apply_builds_tree(void)
 	fake_teardown();
 }
 
+void test_apply_per_initiator_chap(void)
+{
+	const char *s =
+		"iSCSI:\n"
+		" Base name: " BASE "\n"
+		"iSCSI target: 10\n"
+		" Initiator name: " I1 "\n"
+		"  Initiator CHAP name: pbs1\n"
+		"  Initiator CHAP secret: 1111111111111111\n"
+		"  Initiator mutual CHAP name: vtl\n"
+		"  Initiator mutual CHAP secret: mmmmmmmmmmmmmmmm\n"
+		" Initiator name: " I2 "\n"
+		"  Initiator CHAP name: pbs2\n"
+		"  Initiator CHAP secret: 2222222222222222\n";
+	char	*buf = NULL;
+	size_t	 len = 0;
+	FILE	*out;
+
+	fake_setup();
+	TEST_ASSERT_(plan(s, &conf, err, sizeof(err)) == 0, "%s", err);
+	TEST_ASSERT_(fab_apply(&fabric_iscsi, &conf, err, sizeof(err)) == 0,
+		     "%s", err);
+	TEST_CHECK(!strcmp(read_file("iscsi/%s/tpgt_1/attrib/authentication%s",
+				     W10, ""), "1"));
+	TEST_CHECK(!strcmp(read_file("iscsi/%s/tpgt_1/param/AuthMethod%s",
+				     W10, ""), "CHAP"));
+	TEST_CHECK(!strcmp(read_file("iscsi/%s/tpgt_1/acls/%s/auth/userid",
+				     W10, I1), "pbs1"));
+	TEST_CHECK(!strcmp(read_file("iscsi/%s/tpgt_1/acls/%s/auth/password_mutual",
+				     W10, I1), "mmmmmmmmmmmmmmmm"));
+	TEST_CHECK(!strcmp(read_file("iscsi/%s/tpgt_1/acls/%s/auth/password",
+				     W10, I2), "2222222222222222"));
+	TEST_CHECK(!strcmp(read_file("iscsi/%s/tpgt_1/acls/%s/auth/userid_mutual",
+				     W10, I2), "NULL"));
+
+	out = open_memstream(&buf, &len);
+	fab_status(out, &fabric_iscsi, &conf);
+	fclose(out);
+	TEST_CHECK(strstr(buf, "\"name\":\"" I1 "\",\"present\":true,\"chap\":true,\"mutual_chap\":true") != NULL);
+	TEST_CHECK(strstr(buf, "\"name\":\"" I2 "\",\"present\":true,\"chap\":true,\"mutual_chap\":false") != NULL);
+	TEST_CHECK_(strstr(buf, "1111111111111111") == NULL, "status leaks secret");
+	TEST_MSG("%s", buf);
+	free(buf);
+	TEST_CHECK(fab_remove(&fabric_iscsi, &conf) == 0);
+	fake_teardown();
+}
+
 void test_apply_reconciles(void)
 {
 	const char *smaller =
@@ -615,8 +764,8 @@ void test_apply_keeps_unremovable_stale_target(void)
 		" Base name: " BASE "\n"
 		"iSCSI target: 10\n"
 		" Initiator name: " I1 "\n";
-	char		blocker[1024];
-	struct fab_conf	empty;
+	char			blocker[1024];
+	static struct fab_conf	empty;
 
 	fake_setup();
 	TEST_ASSERT(plan(CONF_TWO, &conf, err, sizeof(err)) == 0);
@@ -692,10 +841,13 @@ TEST_LIST = {
 	{ "chap_secret_length", test_chap_secret_length },
 	{ "chap_secret_one_direction", test_chap_secret_one_direction },
 	{ "warn_short_secret", test_warn_short_secret },
+	{ "per_initiator_chap", test_per_initiator_chap },
+	{ "per_initiator_chap_errors", test_per_initiator_chap_errors },
 	{ "plan_library", test_plan_library },
 	{ "plan_errors", test_plan_errors },
 	{ "plan_base_name_required", test_plan_base_name_required },
 	{ "apply_builds_tree", test_apply_builds_tree },
+	{ "apply_per_initiator_chap", test_apply_per_initiator_chap },
 	{ "apply_reconciles", test_apply_reconciles },
 	{ "apply_prunes_lun", test_apply_prunes_lun },
 	{ "apply_lun_moves_backstore", test_apply_lun_moves_backstore },

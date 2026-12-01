@@ -154,8 +154,14 @@ static void print_plan(const struct fab_conf *conf)
 		for (j = 0; j < t->n_luns; j++)
 			printf("  lun %u -> core/user_0/%s\n", t->luns[j].lun,
 			       t->luns[j].backstore);
-		for (j = 0; j < t->n_initiators; j++)
-			printf("  initiator %s\n", t->initiators[j]);
+		for (j = 0; j < t->n_initiators; j++) {
+			const struct fab_auth *a = fab_initiator_auth(t, j);
+
+			printf("  initiator %s%s%s\n", t->initiators[j],
+			       a != &t->auth ? ", own CHAP" : "",
+			       a != &t->auth && a->mutual_name[0] ?
+			       ", mutual CHAP" : "");
+		}
 	}
 }
 

@@ -643,7 +643,8 @@ static int apply_target(const struct fabric_ops *ops, const struct fab_target *t
 			}
 		}
 		prune_luns(acl, t);
-		if (ops->apply_acl && ops->apply_acl(acl, t)) {
+		if (ops->apply_acl &&
+		    ops->apply_acl(acl, fab_initiator_auth(t, i))) {
 			set_err(errbuf, errlen,
 				"%s: cannot configure the ACL of %s: %s",
 				t->wwn, t->initiators[i], strerror(errno));
@@ -801,8 +802,9 @@ static void status_target(FILE *out, const struct fabric_ops *ops,
 		json_str(out, t->initiators[i]);
 		/* Report whether CHAP is configured, never the secret */
 		fprintf(out, ",\"present\":%s,\"chap\":%s,\"mutual_chap\":%s,\"logged_in\":%s}",
-			json_bool(acl_present), json_bool(t->auth.name[0]),
-			json_bool(t->auth.mutual_name[0]),
+			json_bool(acl_present),
+			json_bool(fab_initiator_auth(t, i)->name[0]),
+			json_bool(fab_initiator_auth(t, i)->mutual_name[0]),
 			json_bool(acl_present && acl_logged_in(acl)));
 	}
 	fputs("]}", out);
@@ -904,7 +906,9 @@ static int iscsi_apply_tpg(const char *tpg, const struct fab_target *t)
 	};
 	char	p[PATHLEN];
 	size_t	i;
-	int	chap = t->auth.name[0] != '\0';
+	/* Every initiator has CHAP or none has (check_target()) */
+	int	chap = (t->n_initiators ? fab_initiator_auth(t, 0) :
+			&t->auth)->name[0] != '\0';
 
 	for (i = 0; i < sizeof(attrs) / sizeof(attrs[0]); i++)
 		if (mkpath(p, "%s/%s", tpg, attrs[i].attr) ||
@@ -920,7 +924,7 @@ static int iscsi_apply_tpg(const char *tpg, const struct fab_target *t)
 	return 0;
 }
 
-static int iscsi_apply_acl(const char *acl, const struct fab_target *t)
+static int iscsi_apply_acl(const char *acl, const struct fab_auth *a)
 {
 	const struct {
 		const char *attr, *val;
@@ -936,12 +940,12 @@ static int iscsi_apply_acl(const char *acl, const struct fab_target *t)
 		 */
 		{ "attrib/dataout_timeout", "30" },
 		/* "NULL" clears a value in LIO */
-		{ "auth/userid", t->auth.name[0] ? t->auth.name : "NULL" },
-		{ "auth/password", t->auth.secret[0] ? t->auth.secret : "NULL" },
+		{ "auth/userid", a->name[0] ? a->name : "NULL" },
+		{ "auth/password", a->secret[0] ? a->secret : "NULL" },
 		{ "auth/userid_mutual",
-		  t->auth.mutual_name[0] ? t->auth.mutual_name : "NULL" },
+		  a->mutual_name[0] ? a->mutual_name : "NULL" },
 		{ "auth/password_mutual",
-		  t->auth.mutual_secret[0] ? t->auth.mutual_secret : "NULL" },
+		  a->mutual_secret[0] ? a->mutual_secret : "NULL" },
 	};
 	char	p[PATHLEN];
 	size_t	i;
