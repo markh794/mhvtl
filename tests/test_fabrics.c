@@ -172,6 +172,81 @@ void test_parse_errors(void)
 		     "IPv6 wildcard and specific address on one port");
 }
 
+void test_iscsi_names(void)
+{
+	static const char *good[] = {
+		"iqn.2024-01.com.example",
+		"iqn.2024-01.com.example:pbs1",
+		"iqn.1994-05.com.redhat:5c6e2e6c8ba6",
+		"iqn.2004-10.com.ubuntu:01:abcdef:x.y-z",
+		"iqn.1991-05.com.microsoft:host.domain",
+		"iqn.2024-12.x",
+		"eui.02004567a425678d",
+		"naa.52004567ba64678d",
+		"naa.62004567ba64678d0123456789abcdef",
+	};
+	static const char *bad[] = {
+		"iqn.x",
+		"iqn.2024.com.example",			/* no month */
+		"iqn.2024-1.com.example",
+		"iqn.2024-00.com.example",
+		"iqn.2024-13.com.example",
+		"iqn.2024-01",				/* no naming authority */
+		"iqn.2024-01.",
+		"iqn.2024-01:x",
+		"iqn.2024-01.com..example",
+		"iqn.2024-01.com.example.:x",
+		"iqn.2024-01.-com.example",
+		"iqn.2024-01.com-.example",
+		"iqn.2024-01.com.example:a/b",
+		"iqn.2024-01.com.Example",		/* upper case is not folded */
+		"IQN.2024-01.com.example",
+		"eui.02004567A425678D",
+		"eui.02004567a425678",			/* 15 digits */
+		"eui.02004567a425678d0",
+		"eui.02004567a425678g",
+		"eui.02004567a425678d.lib10",
+		"naa.52004567ba64678d01",		/* neither 16 nor 32 */
+		"naa.",
+		"iqm.2024-01.com.example",
+		"",
+	};
+	char	long_name[FAB_NAME_MAX + 1];
+	size_t	i;
+
+	for (i = 0; i < sizeof(good) / sizeof(good[0]); i++)
+		TEST_CHECK_(fab_valid_iscsi_name(good[i]), "valid: %s", good[i]);
+	for (i = 0; i < sizeof(bad) / sizeof(bad[0]); i++)
+		TEST_CHECK_(!fab_valid_iscsi_name(bad[i]), "invalid: %s", bad[i]);
+
+	/* RFC 7143 section 4.2.7.1: up to 223 bytes */
+	memset(long_name, 'a', sizeof(long_name));
+	memcpy(long_name, "iqn.2024-01.com.example:", 24);
+	long_name[223] = '\0';
+	TEST_CHECK(fab_valid_iscsi_name(long_name));
+	long_name[223] = 'a';
+	long_name[224] = '\0';
+	TEST_CHECK(!fab_valid_iscsi_name(long_name));
+}
+
+void test_base_name_must_be_iqn(void)
+{
+	/* .lib<ID> cannot be appended to a fixed-length eui. or naa. name */
+	expect_error("iSCSI:\n Base name: eui.02004567a425678d\n", "eui. base name");
+	TEST_CHECK_(strstr(err, "iqn.") != NULL, "error: %s", err);
+	expect_error("iSCSI:\n Base name: naa.52004567ba64678d\n", "naa. base name");
+	expect_error("iSCSI:\n Base name: iqn.2024.example\n", "malformed iqn.");
+	/* eui. and naa. stay valid as explicit names */
+	TEST_CHECK_(parse("iSCSI:\niSCSI target: 10\n"
+			  " Target name: naa.52004567ba64678d\n"
+			  " Initiator name: eui.02004567a425678d\n",
+			  &conf, err, sizeof(err)) == 0, "%s", err);
+	expect_error("iSCSI:\niSCSI target: 10\n Target name: eui.xyz\n",
+		     "malformed eui. target name");
+	expect_error("iSCSI:\niSCSI target: 10\n Initiator name: iqn.2024-13.x:y\n",
+		     "invalid month in initiator name");
+}
+
 void test_parse_portals_that_coexist(void)
 {
 	const char *s =
@@ -560,6 +635,47 @@ void test_apply_keeps_unremovable_stale_target(void)
 	fake_teardown();
 }
 
+void test_remove_finds_target_with_old_name(void)
+{
+	static struct fab_conf	empty;
+	char		p[1024];
+	FILE		*fp;
+
+	/* Created before names were fully validated: still owned */
+	fake_setup();
+	fp = fopen(state, "w");
+	TEST_ASSERT(fp != NULL);
+	fputs("iscsi iqn.x\n", fp);
+	fclose(fp);
+	snprintf(p, sizeof(p), "mkdir -p %s/iscsi/iqn.x/tpgt_1", cfs_root);
+	TEST_ASSERT(system(p) == 0);
+	memset(&empty, 0, sizeof(empty));
+	TEST_CHECK(fab_remove(&fabric_iscsi, &empty) == 0);
+	TEST_CHECK(!exists("iscsi/iqn.x%s%s", "", ""));
+	fake_teardown();
+}
+
+void test_remove_skips_empty_state_name(void)
+{
+	static struct fab_conf	empty;
+	char		p[1024];
+	FILE		*fp;
+
+	/* fscanf reads "\0x" as a word whose string is empty: it must not
+	 * be owned, or remove would rmdir the fabric directory */
+	fake_setup();
+	fp = fopen(state, "w");
+	TEST_ASSERT(fp != NULL);
+	fwrite("iscsi \0x\n", 1, 9, fp);
+	fclose(fp);
+	snprintf(p, sizeof(p), "%s/iscsi", cfs_root);
+	TEST_ASSERT(mkdir(p, 0755) == 0);
+	memset(&empty, 0, sizeof(empty));
+	TEST_CHECK(fab_remove(&fabric_iscsi, &empty) == 0);
+	TEST_CHECK(exists("iscsi%s%s", "", ""));
+	fake_teardown();
+}
+
 void test_apply_waits_for_backstore(void)
 {
 	char p[1024];
@@ -604,6 +720,8 @@ TEST_LIST = {
 	{ "parse_full", test_parse_full },
 	{ "parse_field_names_are_loose", test_parse_field_names_are_loose },
 	{ "parse_errors", test_parse_errors },
+	{ "iscsi_names", test_iscsi_names },
+	{ "base_name_must_be_iqn", test_base_name_must_be_iqn },
 	{ "parse_portals_that_coexist", test_parse_portals_that_coexist },
 	{ "secret_never_in_error", test_secret_never_in_error },
 	{ "plan_library", test_plan_library },
@@ -614,6 +732,8 @@ TEST_LIST = {
 	{ "apply_prunes_lun", test_apply_prunes_lun },
 	{ "apply_lun_moves_backstore", test_apply_lun_moves_backstore },
 	{ "apply_keeps_unremovable_stale_target", test_apply_keeps_unremovable_stale_target },
+	{ "remove_finds_target_with_old_name", test_remove_finds_target_with_old_name },
+	{ "remove_skips_empty_state_name", test_remove_skips_empty_state_name },
 	{ "apply_waits_for_backstore", test_apply_waits_for_backstore },
 	{ "status_json", test_status_json },
 	{ NULL, NULL }
