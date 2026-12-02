@@ -119,15 +119,6 @@ static int load(const char *conf_path, const char *dev_path,
 
 	/* No ACL means no access: the target is not exported at all */
 	for (i = n = 0; i < conf->n_targets; i++) {
-		const struct fab_auth *a = &conf->targets[i].auth;
-
-		/* RFC 7143 section 9.2.1: a CHAP secret of at least 96 bits */
-		if (!quiet && ((a->secret[0] && strlen(a->secret) < 12) ||
-			       (a->mutual_secret[0] && strlen(a->mutual_secret) < 12)))
-			fprintf(stderr,
-				"%s: iSCSI target %ld: CHAP secret shorter than 12 characters; initiators may refuse it\n",
-				conf_path, conf->targets[i].id);
-
 		if (!conf->targets[i].n_initiators) {
 			if (!quiet)
 				fprintf(stderr,
@@ -140,6 +131,8 @@ static int load(const char *conf_path, const char *dev_path,
 		n++;
 	}
 	conf->n_targets = n;
+	if (!quiet)
+		fab_conf_warn(conf, stderr, conf_path);
 	return 0;
 }
 
@@ -161,8 +154,14 @@ static void print_plan(const struct fab_conf *conf)
 		for (j = 0; j < t->n_luns; j++)
 			printf("  lun %u -> core/user_0/%s\n", t->luns[j].lun,
 			       t->luns[j].backstore);
-		for (j = 0; j < t->n_initiators; j++)
-			printf("  initiator %s\n", t->initiators[j]);
+		for (j = 0; j < t->n_initiators; j++) {
+			const struct fab_auth *a = fab_initiator_auth(t, j);
+
+			printf("  initiator %s%s%s\n", t->initiators[j],
+			       a != &t->auth ? ", own CHAP" : "",
+			       a != &t->auth && a->mutual_name[0] ?
+			       ", mutual CHAP" : "");
+		}
 	}
 }
 

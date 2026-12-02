@@ -11,6 +11,9 @@
  *    Initiator name: iqn.2024-01.com.example:pbs1
  *    CHAP name: pbs1
  *    CHAP secret: 0123456789abcdef
+ *
+ * "Initiator CHAP name:" and the other "Initiator ..." CHAP fields give the
+ * Initiator name line before them credentials of their own.
  */
 #include <arpa/inet.h>
 #include <ctype.h>
@@ -259,16 +262,12 @@ static int target_field(struct fab_conf *conf, struct fab_target *t,
 			const char *name, char *value, int line,
 			char *errbuf, size_t errlen)
 {
-	struct {
-		const char	*name;
-		char		*dst;
-	} chap[] = {
-		{ "chap name", t->auth.name },
-		{ "chap secret", t->auth.secret },
-		{ "mutual chap name", t->auth.mutual_name },
-		{ "mutual chap secret", t->auth.mutual_secret },
+	static const char *chap[] = {
+		"chap name", "chap secret", "mutual chap name", "mutual chap secret",
 	};
-	size_t i;
+	struct fab_auth	*a = &t->auth;
+	const char	*field = name;
+	size_t		 i;
 
 	if (!strcmp(name, "initiator name")) {
 		if (!fab_valid_iscsi_name(value)) {
@@ -300,51 +299,241 @@ static int target_field(struct fab_conf *conf, struct fab_target *t,
 		return copy_value(t->wwn, sizeof(t->wwn), value, line,
 				  "target name", errbuf, errlen);
 	}
+	/* "Initiator CHAP name:" etc. belong to the Initiator name above */
+	if (!strncmp(name, "initiator ", 10))
+		field = name + 10;
 	for (i = 0; i < sizeof(chap) / sizeof(chap[0]); i++) {
-		if (strcmp(name, chap[i].name))
+		char *dst[4];
+
+		if (strcmp(field, chap[i]))
 			continue;
+		if (field != name) {
+			if (!t->n_initiators) {
+				set_err(errbuf, errlen, line,
+					"%s needs an Initiator name line before it",
+					name);
+				return -1;
+			}
+			a = &t->initiator_auth[t->n_initiators - 1];
+		}
+		dst[0] = a->name;
+		dst[1] = a->secret;
+		dst[2] = a->mutual_name;
+		dst[3] = a->mutual_secret;
 		if (!valid_chap(value)) {
 			set_err(errbuf, errlen, line,
 				"%s must be printable, without blanks, and not start with NULL",
-				chap[i].name);
+				name);
 			return -1;
 		}
-		if (strstr(chap[i].name, "secret"))
+		if (strstr(field, "secret")) {
+			/* RFC 7143 section 9.2.1: 96 bits or more */
+			if (strlen(value) < FAB_SECRET_MIN) {
+				set_err(errbuf, errlen, line,
+					"%s is shorter than %d octets (96 bits); generate one with: openssl rand -base64 12",
+					name, FAB_SECRET_MIN);
+				return -1;
+			}
 			conf->has_secret = 1;
-		return copy_value(chap[i].dst, FAB_SECRET_MAX, value, line,
-				  chap[i].name, errbuf, errlen);
+		}
+		return copy_value(dst[i], FAB_SECRET_MAX, value, line, name,
+				  errbuf, errlen);
 	}
 	set_err(errbuf, errlen, line, "unknown iSCSI target field '%s'", name);
 	return -1;
 }
 
+static int auth_set(const struct fab_auth *a)
+{
+	return a->name[0] || a->secret[0] || a->mutual_name[0] ||
+	       a->mutual_secret[0];
+}
+
+/* The record's CHAP lines (k < 0) or those of initiator k */
+static const struct fab_auth *auth_at(const struct fab_target *t, int k)
+{
+	return k < 0 ? &t->auth : &t->initiator_auth[k];
+}
+
+const struct fab_auth *fab_initiator_auth(const struct fab_target *t, int i)
+{
+	return auth_set(&t->initiator_auth[i]) ? &t->initiator_auth[i] : &t->auth;
+}
+
+/* Whether some initiator falls back to the record's CHAP lines */
+static int record_auth_used(const struct fab_target *t)
+{
+	int k;
+
+	for (k = 0; k < t->n_initiators; k++)
+		if (!auth_set(&t->initiator_auth[k]))
+			return 1;
+	return !t->n_initiators;
+}
+
+static int check_auth(const struct fab_target *t, int k,
+		      char *errbuf, size_t errlen)
+{
+	const struct fab_auth	*a = auth_at(t, k);
+	const char		*what = NULL;
+
+	if (!!a->name[0] != !!a->secret[0])
+		what = "CHAP name and CHAP secret go together";
+	else if (!!a->mutual_name[0] != !!a->mutual_secret[0])
+		what = "mutual CHAP name and secret go together";
+	else if (a->mutual_name[0] && !a->name[0])
+		what = k < 0 ? "mutual CHAP needs CHAP" :
+			"an initiator's own credentials replace the record's; add Initiator CHAP name/secret";
+	if (!what)
+		return 0;
+	if (k < 0)
+		set_err(errbuf, errlen, t->line, "target %ld: %s", t->id, what);
+	else
+		set_err(errbuf, errlen, t->line, "target %ld, initiator %s: %s",
+			t->id, t->initiators[k], what);
+	return -1;
+}
+
 static int check_target(const struct fab_target *t, char *errbuf, size_t errlen)
 {
-	const struct fab_auth *a = &t->auth;
+	int k;
 
-	if (!!a->name[0] != !!a->secret[0]) {
+	for (k = -1; k < t->n_initiators; k++)
+		if (check_auth(t, k, errbuf, errlen))
+			return -1;
+	/*
+	 * LIO turns authentication on per target portal group: an initiator
+	 * without CHAP would be locked out, or could skip CHAP for all
+	 */
+	for (k = 1; k < t->n_initiators; k++) {
+		int with = fab_initiator_auth(t, k)->name[0] ? k : 0;
+
+		if (!fab_initiator_auth(t, k)->name[0] ==
+		    !fab_initiator_auth(t, 0)->name[0])
+			continue;
 		set_err(errbuf, errlen, t->line,
-			"target %ld: CHAP name and CHAP secret go together", t->id);
-		return -1;
-	}
-	if (!!a->mutual_name[0] != !!a->mutual_secret[0]) {
-		set_err(errbuf, errlen, t->line,
-			"target %ld: mutual CHAP name and secret go together", t->id);
-		return -1;
-	}
-	if (a->mutual_name[0] && !a->name[0]) {
-		set_err(errbuf, errlen, t->line,
-			"target %ld: mutual CHAP needs CHAP", t->id);
-		return -1;
-	}
-	/* RFC 7143 section 9.2.1: the two directions must use different secrets */
-	if (a->mutual_secret[0] && !strcmp(a->secret, a->mutual_secret)) {
-		set_err(errbuf, errlen, t->line,
-			"target %ld: mutual CHAP secret must differ from the CHAP secret",
-			t->id);
+			"target %ld: initiator %s has CHAP and %s has none; give every initiator CHAP or none",
+			t->id, t->initiators[with],
+			t->initiators[with == k ? 0 : k]);
 		return -1;
 	}
 	return 0;
+}
+
+/*
+ * RFC 7143 section 9.2.1: a secret that authenticates initiators (CHAP
+ * secret) must not be configured to authenticate a target (mutual CHAP
+ * secret), in any record or for any initiator.
+ */
+static int check_directions(const struct fab_conf *conf,
+			    char *errbuf, size_t errlen)
+{
+	int i, j, k, l;
+
+	for (i = 0; i < conf->n_targets; i++)
+	for (k = -1; k < conf->targets[i].n_initiators; k++)
+		for (j = 0; j < conf->n_targets; j++)
+		for (l = -1; l < conf->targets[j].n_initiators; l++) {
+			const struct fab_target *a = &conf->targets[i];
+			const struct fab_target *b = &conf->targets[j];
+
+			/* Record lines no initiator falls back to */
+			if ((k < 0 && !record_auth_used(a)) ||
+			    (l < 0 && !record_auth_used(b)))
+				continue;
+			if (!auth_at(a, k)->secret[0] ||
+			    strcmp(auth_at(a, k)->secret,
+				   auth_at(b, l)->mutual_secret))
+				continue;
+			set_err(errbuf, errlen, a->line,
+				"target %ld: a CHAP secret is a mutual CHAP secret of target %ld; one secret must not authenticate both initiators and targets",
+				a->id, b->id);
+			return -1;
+		}
+	return 0;
+}
+
+/* Initiator k's CHAP secret, or with mutual its mutual CHAP secret */
+static const char *secret_of(const struct fab_target *t, int k, int mutual)
+{
+	const struct fab_auth *a = fab_initiator_auth(t, k);
+
+	return mutual ? a->mutual_secret : a->secret;
+}
+
+/*
+ * RFC 7143 section 9.2.1 recommends warning when one secret authenticates
+ * several initiators, or the target to several initiators. One initiator
+ * may use its secret with several targets. Each secret is reported once,
+ * at its first use.
+ */
+static void warn_shared(const struct fab_conf *conf, FILE *out,
+			const char *path, int mutual)
+{
+	int i, j, k, l;
+
+	for (i = 0; i < conf->n_targets; i++)
+	for (k = 0; k < conf->targets[i].n_initiators; k++) {
+		const struct fab_target	*t = &conf->targets[i];
+		const char		*s = secret_of(t, k, mutual);
+		int			 seen = 0;
+
+		if (!*s)
+			continue;
+		for (j = 0; j <= i && !seen; j++)
+			for (l = 0; l < (j < i ? conf->targets[j].n_initiators : k); l++)
+				seen |= !strcmp(s, secret_of(&conf->targets[j], l, mutual));
+		for (j = i; j < conf->n_targets && !seen; j++)
+			for (l = j == i ? k + 1 : 0;
+			     l < conf->targets[j].n_initiators && !seen; l++) {
+				const struct fab_target *u = &conf->targets[j];
+
+				if (strcmp(s, secret_of(u, l, mutual)) ||
+				    !strcmp(t->initiators[k], u->initiators[l]))
+					continue;
+				fprintf(out, "%s: iSCSI target %ld: %s and %s (target %ld) share a %sCHAP secret, so either can pose as %s; give each initiator its own (RFC 7143 section 9.2.1)\n",
+					path, t->id, t->initiators[k],
+					u->initiators[l], u->id,
+					mutual ? "mutual " : "",
+					mutual ? "the target to the other" : "the other");
+				seen = 1;
+			}
+	}
+}
+
+void fab_conf_warn(const struct fab_conf *conf, FILE *out, const char *path)
+{
+	int i, k;
+
+	for (i = 0; i < conf->n_targets; i++) {
+		const struct fab_target *t = &conf->targets[i];
+
+		/* RFC 7143 section 9: "SHOULD NOT be configured without
+		 * security"; a listed name alone is no credential */
+		if (t->n_initiators && !fab_initiator_auth(t, 0)->name[0])
+			fprintf(out, "%s: iSCSI target %ld has no CHAP: any host claiming a listed Initiator name gets the tapes\n",
+				path, t->id);
+
+		for (k = -1; k < t->n_initiators; k++) {
+			const struct fab_auth *a = auth_at(t, k);
+
+			if (k < 0 && !record_auth_used(t))
+				continue;
+			/*
+			 * Octets are counted: 12 are 96 bits only when every
+			 * bit is random, which a printable secret is not
+			 */
+			if ((!a->secret[0] || strlen(a->secret) >= FAB_SECRET_WARN) &&
+			    (!a->mutual_secret[0] ||
+			     strlen(a->mutual_secret) >= FAB_SECRET_WARN))
+				continue;
+			fprintf(out, "%s: iSCSI target %ld%s%s: CHAP secret shorter than %d octets; RFC 7143 section 9.2.1 requires IPsec unless it holds 96 random bits\n",
+				path, t->id, k < 0 ? "" : ", initiator ",
+				k < 0 ? "" : t->initiators[k], FAB_SECRET_WARN);
+		}
+	}
+	warn_shared(conf, out, path, 0);
+	warn_shared(conf, out, path, 1);
 }
 
 int fab_conf_parse(FILE *fp, struct fab_conf *conf, char *errbuf, size_t errlen)
@@ -454,6 +643,8 @@ int fab_conf_parse(FILE *fp, struct fab_conf *conf, char *errbuf, size_t errlen)
 				return -1;
 			}
 	}
+	if (check_directions(conf, errbuf, errlen))
+		return -1;
 	if (conf->n_targets && !conf->iscsi) {
 		set_err(errbuf, errlen, 0, "iSCSI target records need an iSCSI record");
 		return -1;
