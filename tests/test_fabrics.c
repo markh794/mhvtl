@@ -171,6 +171,10 @@ void test_parse_errors(void)
 		     "wildcard and specific address on one port");
 	expect_error("iSCSI:\n Portal: [2001:db8::1]\n Portal: [::]:3260\n",
 		     "IPv6 wildcard and specific address on one port");
+	expect_error("iSCSI:\niSCSI target: 10\n Demo mode: yes\n"
+		     " Demo mode: no\n", "Multiple conflicting demo modes");
+	expect_error("iSCSI:\niSCSI target: 10\n Demo mode: no\n"
+		     " Demo mode: yes\n", "Multiple conflicting demo modes (reversed)");
 }
 
 void test_parse_portals_that_coexist(void)

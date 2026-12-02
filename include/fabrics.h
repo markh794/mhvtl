@@ -60,6 +60,7 @@ struct fab_target {
 	int		n_luns;
 	struct fab_lun	luns[FAB_MAX_LUNS];
 	unsigned char demo_mode;
+	unsigned char demo_seen; /* Flag: have seen demo mode in config */
 };
 
 struct fab_conf {
