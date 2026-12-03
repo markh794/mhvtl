@@ -596,6 +596,16 @@ static int iscsi_apply_demomode(const char *tpg, const struct fab_target *t)
 	return 0;
 }
 
+static int current_demo_mode(const char *tpg)
+{
+	char p[PATHLEN], v[16];
+
+	if (mkpath(p, "%s/%s", tpg, "attrib/generate_node_acls") ||
+	    cfs_read(p, v, sizeof(v)))
+		return 0;
+	return !strcmp(v, "1");
+}
+
 static int apply_target(const struct fabric_ops *ops, const struct fab_target *t,
 			const struct fab_conf *conf, char *errbuf, size_t errlen)
 {
@@ -609,6 +619,20 @@ static int apply_target(const struct fabric_ops *ops, const struct fab_target *t
 	    cfs_mkdir(p) || cfs_mkdir(tpg)) {
 		set_err(errbuf, errlen, "%s: cannot create target: %s",
 			t->wwn, strerror(errno));
+		return -1;
+	}
+
+	/* Blunt rejection of disabling a previously enabled demo_mode,
+	 * because dynamic ACLs cannot be removed in the current target without
+	 * destroying/recreating the target.
+	 * This will change slightly, when PR #375 is merged, providing a -f to
+	 * force the apply operation.
+	 * The proper fix would be clearing the target's dynamic ACLs in the kernel
+	 * when attrib/generate_node_acls transitions from 1 to 0.
+	 */
+	if (current_demo_mode(tpg) == 1 && t->demo_mode == 0) {
+		set_err(errbuf, errlen, "%s: cannot set TPG attributes: %s",
+			t->wwn, "Disabling a previously enabled demo mode requires recreation of the target");
 		return -1;
 	}
 
