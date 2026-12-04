@@ -1237,6 +1237,35 @@ static void file_be_close_cartridge(void)
 }
 
 /*
+ * Open the cartridge's mam and mhvtl_data files again, after a migration has
+ * replaced them on disk, so that reads and writes reach the new files. The
+ * migration created both files, so either open failing is fatal: both fds
+ * are left closed and 3 is returned.
+ */
+static int file_be_reopen_mam_files(void)
+{
+	char path[1024];
+
+	file_be_close_cartridge();
+
+	snprintf(path, ARRAY_SIZE(path), "%s/mam", currentPCL);
+	mamfile = open(path, O_RDWR | O_LARGEFILE);
+	if (mamfile == -1) {
+		MHVTL_ERR("open of file %s failed: %s", path, strerror(errno));
+		return 3;
+	}
+
+	snprintf(path, ARRAY_SIZE(path), "%s/mhvtl_data", currentPCL);
+	mhvtlfile = open(path, O_RDWR | O_LARGEFILE);
+	if (mhvtlfile == -1) {
+		MHVTL_ERR("open of file %s failed: %s", path, strerror(errno));
+		file_be_close_cartridge();
+		return 3;
+	}
+	return 0;
+}
+
+/*
  * Read the tape/MAM format versions and the MAM attributes into *mamp,
  * applying the legacy mam/tape-format migrations. mamp is the global mam.
  */
@@ -1271,6 +1300,12 @@ static int file_be_load_mam(struct MAM *mamp, uint8_t *sam_stat)
 			MHVTL_ERR("Error : MAM update failed");
 			sam_medium_error(E_MEDIUM_FMT_CORRUPT, sam_stat);
 			if (error_check) return 2;
+		} else if (file_be_reopen_mam_files()) {
+			/* The old files are gone and the new ones would not
+			 * open: nothing is left to read from, whatever
+			 * bypass_error_check says */
+			sam_medium_error(E_MEDIUM_FMT_CORRUPT, sam_stat);
+			return 3;
 		}
 	}
 
@@ -1419,8 +1454,10 @@ int load_partition(const char *pcl, uint8_t *sam_stat, uint8_t error_check, uint
 
 	/* Open the partition's streams and obtain their logical lengths. */
 
-	if (cart_be->open_partition(partition_number) == 3)
+	if (cart_be->open_partition(partition_number) == 3) {
+		rc = 3;
 		goto cleanup;
+	}
 	data_size = cart_be->used_size(CART_STREAM_DATA, partition_number);
 	indx_size = cart_be->used_size(CART_STREAM_INDX, partition_number);
 	meta_size = cart_be->used_size(CART_STREAM_META, partition_number);
@@ -1633,17 +1670,35 @@ int load_tape(const char *pcl, uint8_t *sam_stat) {
 		cart_be->close_cartridge();
 		return 2;
 	}
+	if (rc != 0 && rc != 2) {
+		/* Backing store unusable (MAM files gone or unreadable):
+		 * bypass_error_check cannot make the load serviceable */
+		cart_be->close_cartridge();
+		return 3;
+	}
 
 	/* Load all partitions. The per-partition state is MAX_PARTITIONS deep,
 	 * so stop there however many partitions the cartridge holds.
 	 */
 	mam.num_partitions = cart_be->num_partitions();
+	if (mam.num_partitions == 0) {
+		MHVTL_ERR("pcl %s has no partitions", pcl);
+		cart_be->close_cartridge();
+		return 2;
+	}
 	for (int p = 0; p < mam.num_partitions; p++) {
 		c_pos->partition_id = p;
-		load_partition(pcl, sam_stat, error_check, p);
+		rc = load_partition(pcl, sam_stat, error_check, p);
+		if (rc) {
+			cart_be->close_cartridge();
+			return rc;
+		}
 	}
 
-	change_partition(0);
+	if (change_partition(0)) {
+		cart_be->close_cartridge();
+		return 3;
+	}
 
 	/* Initialise SAM STATUS */
 	*sam_stat = SAM_STAT_GOOD;
