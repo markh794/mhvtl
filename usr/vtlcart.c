@@ -1419,8 +1419,10 @@ int load_partition(const char *pcl, uint8_t *sam_stat, uint8_t error_check, uint
 
 	/* Open the partition's streams and obtain their logical lengths. */
 
-	if (cart_be->open_partition(partition_number) == 3)
+	if (cart_be->open_partition(partition_number) == 3) {
+		rc = 3;
 		goto cleanup;
+	}
 	data_size = cart_be->used_size(CART_STREAM_DATA, partition_number);
 	indx_size = cart_be->used_size(CART_STREAM_INDX, partition_number);
 	meta_size = cart_be->used_size(CART_STREAM_META, partition_number);
@@ -1645,12 +1647,24 @@ int load_tape(const char *pcl, uint8_t *sam_stat) {
 	 * so stop there however many partitions the cartridge holds.
 	 */
 	mam.num_partitions = cart_be->num_partitions();
+	if (mam.num_partitions == 0) {
+		MHVTL_ERR("pcl %s has no partitions", pcl);
+		cart_be->close_cartridge();
+		return load_tape_failed(2);
+	}
 	for (int p = 0; p < mam.num_partitions; p++) {
 		c_pos->partition_id = p;
-		load_partition(pcl, sam_stat, error_check, p);
+		rc = load_partition(pcl, sam_stat, error_check, p);
+		if (rc) {
+			cart_be->close_cartridge();
+			return load_tape_failed(rc);
+		}
 	}
 
-	change_partition(0);
+	if (change_partition(0)) {
+		cart_be->close_cartridge();
+		return load_tape_failed(3);
+	}
 
 	/* Initialise SAM STATUS */
 	*sam_stat = SAM_STAT_GOOD;
