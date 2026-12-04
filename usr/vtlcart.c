@@ -1237,6 +1237,35 @@ static void file_be_close_cartridge(void)
 }
 
 /*
+ * Open the cartridge's mam and mhvtl_data files again, after a migration has
+ * replaced them on disk, so that reads and writes reach the new files. The
+ * migration created both files, so either open failing is fatal: both fds
+ * are left closed and 3 is returned.
+ */
+static int file_be_reopen_mam_files(void)
+{
+	char path[1024];
+
+	file_be_close_cartridge();
+
+	snprintf(path, ARRAY_SIZE(path), "%s/mam", currentPCL);
+	mamfile = open(path, O_RDWR | O_LARGEFILE);
+	if (mamfile == -1) {
+		MHVTL_ERR("open of file %s failed: %s", path, strerror(errno));
+		return 3;
+	}
+
+	snprintf(path, ARRAY_SIZE(path), "%s/mhvtl_data", currentPCL);
+	mhvtlfile = open(path, O_RDWR | O_LARGEFILE);
+	if (mhvtlfile == -1) {
+		MHVTL_ERR("open of file %s failed: %s", path, strerror(errno));
+		file_be_close_cartridge();
+		return 3;
+	}
+	return 0;
+}
+
+/*
  * Read the tape/MAM format versions and the MAM attributes into *mamp,
  * applying the legacy mam/tape-format migrations. mamp is the global mam.
  */
@@ -1271,6 +1300,12 @@ static int file_be_load_mam(struct MAM *mamp, uint8_t *sam_stat)
 			MHVTL_ERR("Error : MAM update failed");
 			sam_medium_error(E_MEDIUM_FMT_CORRUPT, sam_stat);
 			if (error_check) return 2;
+		} else if (file_be_reopen_mam_files()) {
+			/* The old files are gone and the new ones would not
+			 * open: nothing is left to read from, whatever
+			 * bypass_error_check says */
+			sam_medium_error(E_MEDIUM_FMT_CORRUPT, sam_stat);
+			return 3;
 		}
 	}
 
@@ -1634,6 +1669,12 @@ int load_tape(const char *pcl, uint8_t *sam_stat) {
 	if (rc == 2 && (error_check || mam.tape_fmt_version > TAPE_FMT_VERSION_GCM)) {
 		cart_be->close_cartridge();
 		return 2;
+	}
+	if (rc != 0 && rc != 2) {
+		/* Backing store unusable (MAM files gone or unreadable):
+		 * bypass_error_check cannot make the load serviceable */
+		cart_be->close_cartridge();
+		return 3;
 	}
 
 	/* Load all partitions. The per-partition state is MAX_PARTITIONS deep,
