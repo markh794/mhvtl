@@ -270,6 +270,28 @@ static int target_field(struct fab_conf *conf, struct fab_target *t,
 	};
 	size_t i;
 
+	if (!strcmp(name, "demo mode")) {
+		if (!strcasecmp(value, "yes")) {
+            if (t->demo_seen && !t->demo_mode) {
+                set_err(errbuf, errlen, line, "Multiple conflicting demo modes in this target");
+                return -1;
+            }
+			t->demo_mode = 1;
+            t->demo_seen = 1;
+            return 0;
+        }
+		if (!strcasecmp(value, "no")) {
+            if (t->demo_seen && t->demo_mode) {
+                set_err(errbuf, errlen, line, "Multiple conflicting demo modes in this target");
+                return -1;
+            }
+            t->demo_seen = 1;
+            return 0;
+        }
+        set_err(errbuf, errlen, line, "Demo mode must be 'yes' or 'no'");
+        return -1;
+    }
+
 	if (!strcmp(name, "initiator name")) {
 		if (!fab_valid_iscsi_name(value)) {
 			set_err(errbuf, errlen, line,

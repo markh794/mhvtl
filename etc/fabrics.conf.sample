@@ -51,3 +51,7 @@ iSCSI target: 10
  Initiator name: iqn.2024-01.com.example:pbs1
 # CHAP name: pbs1
 # CHAP secret: change-me-0123
+#
+# Demo mode can be used for testing. When set to yes, ANY initiator can discover/use
+# the target. SECURITY WARNING: Do NOT use in production!
+# Demo mode: yes

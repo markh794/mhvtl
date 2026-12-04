@@ -573,6 +573,39 @@ static void drop_mapped_lun(const char *tpg, unsigned lun)
 	closedir(d);
 }
 
+static int iscsi_apply_demomode(const char *tpg, const struct fab_target *t)
+{
+	const struct {
+		const char *attr, *val;
+	} attrs[] = {
+		/* "NULL" clears a value in LIO */
+		{ "auth/userid", t->auth.name[0] ? t->auth.name : "NULL" },
+		{ "auth/password", t->auth.secret[0] ? t->auth.secret : "NULL" },
+		{ "auth/userid_mutual",
+		  t->auth.mutual_name[0] ? t->auth.mutual_name : "NULL" },
+		{ "auth/password_mutual",
+		  t->auth.mutual_secret[0] ? t->auth.mutual_secret : "NULL" },
+	};
+	char	p[PATHLEN];
+	size_t	i;
+
+	for (i = 0; i < sizeof(attrs) / sizeof(attrs[0]); i++)
+		if (mkpath(p, "%s/%s", tpg, attrs[i].attr) ||
+		    cfs_write(p, attrs[i].val))
+			return -1;
+	return 0;
+}
+
+static int current_demo_mode(const char *tpg)
+{
+	char p[PATHLEN], v[16];
+
+	if (mkpath(p, "%s/%s", tpg, "attrib/generate_node_acls") ||
+	    cfs_read(p, v, sizeof(v)))
+		return 0;
+	return !strcmp(v, "1");
+}
+
 static int apply_target(const struct fabric_ops *ops, const struct fab_target *t,
 			const struct fab_conf *conf, char *errbuf, size_t errlen)
 {
@@ -586,6 +619,20 @@ static int apply_target(const struct fabric_ops *ops, const struct fab_target *t
 	    cfs_mkdir(p) || cfs_mkdir(tpg)) {
 		set_err(errbuf, errlen, "%s: cannot create target: %s",
 			t->wwn, strerror(errno));
+		return -1;
+	}
+
+	/* Blunt rejection of disabling a previously enabled demo_mode,
+	 * because dynamic ACLs cannot be removed in the current target without
+	 * destroying/recreating the target.
+	 * This will change slightly, when PR #375 is merged, providing a -f to
+	 * force the apply operation.
+	 * The proper fix would be clearing the target's dynamic ACLs in the kernel
+	 * when attrib/generate_node_acls transitions from 1 to 0.
+	 */
+	if (current_demo_mode(tpg) == 1 && t->demo_mode == 0) {
+		set_err(errbuf, errlen, "%s: cannot set TPG attributes: %s",
+			t->wwn, "Disabling a previously enabled demo mode requires recreation of the target");
 		return -1;
 	}
 
@@ -647,6 +694,14 @@ static int apply_target(const struct fabric_ops *ops, const struct fab_target *t
 			set_err(errbuf, errlen,
 				"%s: cannot configure the ACL of %s: %s",
 				t->wwn, t->initiators[i], strerror(errno));
+			return -1;
+		}
+	}
+	if (t->demo_mode) {
+		if (iscsi_apply_demomode(tpg, t)) {
+			set_err(errbuf, errlen,
+				"%s: cannot configure demo mode: %s",
+				t->wwn, strerror(errno));
 			return -1;
 		}
 	}
@@ -877,15 +932,16 @@ static int iscsi_apply_endpoints(const char *tpg, const struct fab_conf *conf)
 
 static int iscsi_apply_tpg(const char *tpg, const struct fab_target *t)
 {
-	static const struct {
+	const struct {
 		const char *attr, *val;
 	} attrs[] = {
-		/* Explicit ACLs only: no demo mode, no dynamic ACLs */
-		{ "attrib/generate_node_acls", "0" },
-		{ "attrib/cache_dynamic_acls", "0" },
-		{ "attrib/demo_mode_write_protect", "1" },
+		/* Explicit ACLs only: no demo mode, no dynamic ACLs unless demo_mode
+		 * (then these four attributes are inverted) */
+		{ "attrib/generate_node_acls", t->demo_mode ? "1" : "0" },
+		{ "attrib/cache_dynamic_acls", t->demo_mode ? "1" : "0" },
+		{ "attrib/demo_mode_write_protect", t->demo_mode ? "0" : "1" },
 		/* Unlisted initiators don't see the target in SendTargets */
-		{ "attrib/demo_mode_discovery", "0" },
+		{ "attrib/demo_mode_discovery", t->demo_mode ? "1" : "0" },
 		/*
 		 * Tape runs one command at a time, so each round trip costs
 		 * throughput. With InitialR2T=No and a 256 KiB first burst, a
