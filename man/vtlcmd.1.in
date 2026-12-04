@@ -64,6 +64,24 @@ Sets a delay for \'threading\' media to
 seconds. Valid values 0 - 20. Valid for
 .B tape
 only.
+.IP "inject read_error n"
+Fail the read of the block which brings the data read from now on to
+.B n
+bytes with MEDIUM ERROR / UNRECOVERED READ ERROR, and position the tape
+after that block, so its data is lost. Injected once;
+.B n
+of 0 cancels it. Valid for
+.B tape
+only.
+.IP "inject bad_data n"
+Overwrite the data of the block which brings the data read from now on to
+.B n
+bytes with the pattern 0xdeadbeef, and return it without an error.
+Injected once;
+.B n
+of 0 cancels it. Valid for
+.B tape
+only.
 
 .IP "TapeAlert <alert flag>"
 Send a 64bit hex number, each bit corresponds to one TapeAlert flag as defined by t10.org. Where bit 0 is TapeAlert flag 1, and bit 63 is TapeAlert flag 64.

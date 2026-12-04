@@ -79,6 +79,8 @@ static void usage(char *prog) {
 	fprintf(stderr, "   delay rewind n -> Set rewind delay to n seconds\n");
 	fprintf(stderr, "   delay position n -> Set position delay to n seconds\n");
 	fprintf(stderr, "   delay thread n -> Set thread delay to n seconds\n");
+	fprintf(stderr, "   inject read_error n -> Fail the read reaching n more bytes\n");
+	fprintf(stderr, "   inject bad_data n   -> Corrupt the read reaching n more bytes\n");
 	fprintf(stderr, "\nLibrary specific commands:\n");
 	fprintf(stderr, "   add slot     -> Add a slot to library\n");
 	fprintf(stderr, "   online       -> To enable library\n");
@@ -244,6 +246,16 @@ const char *Check_append_only(int argc, char **argv) {
 	return "Append Only : missing Yes / No";
 }
 
+const char *Check_inject(int argc, char **argv) {
+	if (argc != 5)
+		return "inject : missing read_error / bad_data and byte count";
+	if (strcmp(argv[3], "read_error") && strcmp(argv[3], "bad_data"))
+		return "inject : type is not read_error or bad_data";
+	if (!isnumeric(argv[4]))
+		return "inject : byte count not numeric";
+	return NULL;
+}
+
 const char *Check_List(int argc, char **argv) {
 	if (argc != 4)
 		return "list map : too many args";
@@ -341,6 +353,8 @@ const char *Check_Params(int argc, char **argv) {
 				err = Check_append_only(argc, argv);
 				return err;
 			}
+			if (!strcmp(argv[2], "inject"))
+				return Check_inject(argc, argv);
 
 			/* Library commands */
 			if (!strcmp(argv[2], "add")) {
@@ -414,6 +428,7 @@ const char *Check_DeviceCommand(const char *buf, int device_type) {
 		} else if (!strncasecmp(buf, "delay rewind", 12)) {
 		} else if (!strncasecmp(buf, "delay position", 14)) {
 		} else if (!strncasecmp(buf, "delay thread", 12)) {
+		} else if (!strncmp(buf, "inject", 6)) {
 		} else {
 			return "Command for tape not allowed";
 		}

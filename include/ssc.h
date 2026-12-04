@@ -303,6 +303,8 @@ struct read_position_information_extended {
 void ssc_personality_module_register(struct ssc_personality_template *pm);
 
 int readBlock(uint8_t *buf, uint32_t request_sz, int sili, int lbp, uint8_t *sam_stat);
+void inject_read_error(uint64_t after_bytes);
+void inject_bad_data(uint64_t after_bytes);
 int writeBlock(struct scsi_cmd *cmd, uint32_t request_sz, uint32_t src_offset);
 
 void	gcm_init(int encrypt);
