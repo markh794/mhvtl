@@ -39,6 +39,9 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <dirent.h>
+#include <stdatomic.h>
+#include <ctype.h>
+#include <time.h>
 
 #include <sys/uio.h>
 #define __LINUX_UIO_H
@@ -52,6 +55,7 @@
 #include "vtllib.h"
 #include "tcmu_proto.h"
 #include "tcmu_aptpl.h"
+#include "fabrics.h"
 
 char mhvtl_driver_name[] = "mhvtl_tcmu_handler";
 extern uint8_t verbose;
@@ -76,15 +80,33 @@ struct handler_device {
 	int                    ready;       /* UIO connected, LUN mapped */
 	int                    daemon_lost; /* socket to daemon failed */
 	int                    lun_mapped;  /* LUN mapped, scan answered */
+	char                   lb_wwn[80];  /* tcm_loop target of the LUN */
+	unsigned               lb_lun;
 };
 
 static struct handler_device devices[MAX_DEVICES];
 static struct tcmulib_context *tcmu_ctx;
 static int master_fd;
 static volatile int running = 1;
-static char target_wwn[128];
-static char nexus_wwn[128];
 static char device_conf[512];
+
+/*
+ * tcm_loop presentation: one target, so one SCSI host, per library and per
+ * standalone drive, with the LUNs mhvtl-fabrics gives them over iSCSI
+ * (fab_device_lun()). The target names share lb_prefix, taken from the first
+ * NAA in device.conf, so a restart finds the targets an earlier run left.
+ */
+static int loopback;
+/* How long shutdown waits for LUN mappings under way (main()) */
+#ifndef LB_DRAIN_SEC
+#define LB_DRAIN_SEC 8
+#endif
+static char lb_prefix[64];
+static char lb_legacy[64];	/* the single target before per-library ones */
+static pthread_mutex_t lb_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t lb_cond = PTHREAD_COND_INITIALIZER;
+static int lb_stopping;		/* shutdown: map no more LUNs */
+static int lb_mapping;		/* LUNs being mapped */
 
 /* ---- Helpers ---- */
 
@@ -346,23 +368,6 @@ static int conf_unit_serial(unsigned minor, int dev_type, char *out, size_t len)
 	return ret;
 }
 
-/* ---- LUN mapping thread ---- */
-
-struct lun_map_args {
-	char bs_path[512];
-	char link_path[512];
-	volatile int done;
-	int result;
-};
-
-static void *lun_map_thread(void *arg)
-{
-	struct lun_map_args *m = arg;
-	m->result = symlink(m->bs_path, m->link_path);
-	m->done = 1;
-	return NULL;
-}
-
 /*
  * Set read_len on the current TCMU ring buffer entry before completion.
  *
@@ -622,6 +627,700 @@ static void serve_without_daemon(struct handler_device *d, int dev_fd)
 	fail_batch(d);
 }
 
+/* ---- tcm_loop targets ---- */
+
+/*
+ * Target (or, with nexus, its I_T nexus) name for the library or standalone
+ * drive <id>: lb_prefix, then 00 (ff for the nexus) and the ID. IDs are
+ * below MAX_DEVICES, so two digits keep the name as long as the NAA.
+ */
+static void lb_name(unsigned id, int nexus, char *out, size_t len)
+{
+	snprintf(out, len, "%s%s%02u", lb_prefix, nexus ? "ff" : "00", id);
+}
+
+/*
+ * A name this handler gives a target: lb_name() for an ID below
+ * MAX_DEVICES, or the single naa.<first NAA> target of the layout before
+ * per-library targets.
+ */
+static int lb_name_ours(const char *name)
+{
+	size_t n = strlen(lb_prefix);
+	unsigned id;
+	char c;
+
+	if (!lb_prefix[0])
+		return 0;
+	if (lb_legacy[0] && !strcmp(name, lb_legacy))
+		return 1;
+	if (strncmp(name, lb_prefix, n) || strncmp(name + n, "00", 2) ||
+	    strlen(name + n) != 4 || !isdigit((unsigned char)name[n + 2]) ||
+	    !isdigit((unsigned char)name[n + 3]))
+		return 0;
+	return sscanf(name + n + 2, "%2u%c", &id, &c) == 1 && id < MAX_DEVICES;
+}
+
+/*
+ * The backstore a LUN link points to, if it is one of ours
+ * (core/user_0/lib<N> or tape<N>, N below MAX_DEVICES): its name in bs and
+ * its minor. Returns the minor, or -1.
+ */
+static int lb_link_minor(const char *link, char *bs, size_t len)
+{
+	char buf[512], c;
+	const char *p;
+	unsigned id;
+	ssize_t n = readlink(link, buf, sizeof(buf) - 1);
+
+	if (n < 0)
+		return -1;
+	buf[n] = '\0';
+	p = strstr(buf, "/core/user_0/");
+	if (!p)
+		return -1;
+	p += strlen("/core/user_0/");
+	if ((sscanf(p, "lib%u%c", &id, &c) != 1 &&
+	     sscanf(p, "tape%u%c", &id, &c) != 1) || id >= MAX_DEVICES)
+		return -1;
+	if (bs)
+		snprintf(bs, len, "%s", p);
+	return (int)id;
+}
+
+/* Count the LUN links of target <wwn> to our backstores and to others */
+static void lb_count_links(const char *wwn, int *ours, int *others)
+{
+	char tdir[512], ldir[1024], lun[1536], link[2048];
+	DIR *td, *ld, *ud;
+	struct dirent *te, *le, *ue;
+	struct stat st;
+
+	*ours = *others = 0;
+	snprintf(tdir, sizeof(tdir), CONFIGFS_TARGET "/loopback/%s", wwn);
+	td = opendir(tdir);
+	while (td && (te = readdir(td))) {
+		if (strncmp(te->d_name, "tpgt_", 5))
+			continue;
+		snprintf(ldir, sizeof(ldir), "%s/%s/lun", tdir, te->d_name);
+		ld = opendir(ldir);
+		while (ld && (le = readdir(ld))) {
+			if (strncmp(le->d_name, "lun_", 4))
+				continue;
+			snprintf(lun, sizeof(lun), "%s/%s", ldir, le->d_name);
+			ud = opendir(lun);
+			while (ud && (ue = readdir(ud))) {
+				snprintf(link, sizeof(link), "%s/%s", lun,
+					 ue->d_name);
+				if (lstat(link, &st) < 0 || !S_ISLNK(st.st_mode))
+					continue;
+				if (lb_link_minor(link, NULL, 0) >= 0)
+					(*ours)++;
+				else
+					(*others)++;
+			}
+			if (ud)
+				closedir(ud);
+		}
+		if (ld)
+			closedir(ld);
+	}
+	if (td)
+		closedir(td);
+}
+
+/*
+ * The target (its Library or Drive ID) and LUN device.conf gives device
+ * <minor> (fab_device_lun()), and the backstore expected there. Call with lb_lock held.
+ */
+/*
+ * Read device.conf into topo, and refuse what would make a plan from it
+ * unreliable: a read error part way through (devices would look absent),
+ * no device at all, or two records with one ID (fab_device_lun() would
+ * pick the first). fab_topology_parse() is left as mhvtl-fabrics uses it.
+ */
+static int lb_read_topology(struct fab_topology *topo, char *err, size_t elen)
+{
+	FILE *fp = fopen(device_conf, "r");
+	int i, j, ret;
+
+	err[0] = '\0';
+	if (!fp) {
+		snprintf(err, elen, "open: %s", strerror(errno));
+		return -1;
+	}
+	ret = fab_topology_parse(fp, topo, err, elen);
+	if (ret == 0 && ferror(fp)) {
+		snprintf(err, elen, "read error");
+		ret = -1;
+	}
+	fclose(fp);
+	if (ret < 0)
+		return -1;
+	if (!topo->n) {
+		snprintf(err, elen, "no Library or Drive");
+		return -1;
+	}
+	for (i = 0; i < topo->n; i++)
+		for (j = i + 1; j < topo->n; j++)
+			if (topo->devs[i].id == topo->devs[j].id) {
+				snprintf(err, elen, "ID %ld used twice",
+					 topo->devs[i].id);
+				return -1;
+			}
+	return 0;
+}
+
+static int lb_lookup(unsigned minor, unsigned *tid, unsigned *lun,
+		     char *bs, size_t blen, char *err, size_t elen)
+{
+	static struct fab_topology topo;
+	static struct fab_target t;
+	int l, i;
+
+	if (lb_read_topology(&topo, err, elen) < 0)
+		return -1;
+	l = fab_device_lun(&topo, minor, &t, err, elen);
+	if (l < 0)
+		return -1;
+	if (t.id >= MAX_DEVICES) {
+		snprintf(err, elen, "library %ld: ID not below %d", t.id,
+			 MAX_DEVICES);
+		return -1;
+	}
+	*tid = (unsigned)t.id;
+	*lun = (unsigned)l;
+	for (i = 0; i < t.n_luns; i++)
+		if (t.luns[i].lun == (unsigned)l)
+			snprintf(bs, blen, "%s", t.luns[i].backstore);
+	return 0;
+}
+
+/*
+ * A configfs change that can wait for SCSI commands: linking a LUN scans
+ * it (INQUIRY), and unlinking one removes the host's SCSI device, which
+ * waits for every command the device has outstanding
+ * (scsi_remove_device() -> blk_mq_destroy_queue()). It runs on a helper
+ * thread while the caller keeps serving the backstore's ring.
+ */
+enum lb_op_kind { LB_SYMLINK, LB_UNLINK, LB_RMLUN };
+
+struct lb_op {
+	enum lb_op_kind kind;
+	char path[1536];	/* the link, or with LB_RMLUN the LUN directory */
+	char target[512];	/* LB_SYMLINK: the backstore */
+	int result;		/* 0, or -1 with err */
+	int err;
+	atomic_int done;
+};
+
+static void *lb_op_thread(void *arg)
+{
+	struct lb_op *op = arg;
+	char link[2048];
+	struct dirent *e;
+	struct stat st;
+	DIR *d;
+	int stopping;
+
+	op->result = 0;
+	switch (op->kind) {
+	case LB_SYMLINK:
+		/* No LUN appears once shutdown has begun */
+		pthread_mutex_lock(&lb_lock);
+		stopping = lb_stopping;
+		pthread_mutex_unlock(&lb_lock);
+		if (stopping) {
+			op->result = -1;
+			op->err = ECANCELED;
+		} else if (symlink(op->target, op->path) < 0) {
+			op->result = -1;
+			op->err = errno;
+		}
+		break;
+	case LB_UNLINK:
+		if (unlink(op->path) < 0) {
+			op->result = -1;
+			op->err = errno;
+		}
+		break;
+	case LB_RMLUN:
+		d = opendir(op->path);
+		while (d && (e = readdir(d))) {
+			snprintf(link, sizeof(link), "%s/%s", op->path, e->d_name);
+			if (lstat(link, &st) == 0 && S_ISLNK(st.st_mode))
+				unlink(link);
+		}
+		if (d)
+			closedir(d);
+		if (rmdir(op->path) < 0) {
+			op->result = -1;
+			op->err = errno;
+			MHVTL_ERR("rmdir %s: %s", op->path, strerror(errno));
+		}
+		break;
+	}
+	atomic_store_explicit(&op->done, 1, memory_order_release);
+	return NULL;
+}
+
+/*
+ * Run op while serving the ring of device d: relaying its commands to the
+ * daemon when relay is set and the daemon is there, failing them
+ * otherwise. Each ring has one consumer: a device's worker calls this with
+ * relay for its own device; the main thread calls it without, and only for
+ * a device with no running worker. With no ring (d NULL) op runs on the
+ * calling thread. With a ring it never does: the op may wait for commands
+ * only this thread can complete, so if no helper thread can be started op
+ * is not done, and op->result is -1. Returns op->result.
+ */
+static int lb_op_serving(struct handler_device *d, int dev_fd,
+			 struct lb_op *op, int relay)
+{
+	pthread_t th;
+	int err;
+
+	atomic_init(&op->done, 0);
+	if (!d || dev_fd < 0) {
+		lb_op_thread(op);
+		return op->result;
+	}
+	err = pthread_create(&th, NULL, lb_op_thread, op);
+	if (err) {
+		MHVTL_ERR("[%s] no helper thread for %s: %s, not done",
+			  d->bs_name, op->path, strerror(err));
+		op->result = -1;
+		op->err = err;
+		return -1;
+	}
+	while (!atomic_load_explicit(&op->done, memory_order_acquire)) {
+		struct pollfd pfd = { .fd = dev_fd, .events = POLLIN };
+		int ret = poll(&pfd, 1, 20);
+
+		if (!relay || d->daemon_lost)
+			fail_batch(d);
+		else if (ret > 0)
+			relay_one_batch(d);
+	}
+	pthread_join(th, NULL);
+	if (!relay || d->daemon_lost)
+		fail_batch(d);
+	return op->result;
+}
+
+/*
+ * Remove a LUN of ours from the main thread. A command left in the ring of
+ * a handler that was killed is only failed by TCMU after cmd_time_out
+ * (30 s by default, never if 0), so with no worker on the backstore fail
+ * the ring's commands here while the LUN goes. With a worker, the worker
+ * serves the ring.
+ */
+static void lb_rm_lun(const char *dir, int minor)
+{
+	struct handler_device *d = minor >= 0 ? &devices[minor] : NULL;
+	struct lb_op op = { .kind = LB_RMLUN };
+
+	snprintf(op.path, sizeof(op.path), "%s", dir);
+	if (!d || d->active || !d->tcmu_dev) {
+		lb_op_serving(NULL, -1, &op, 0);
+		return;
+	}
+	MHVTL_LOG("Failing commands left in the ring of minor %d while its LUN goes",
+		  minor);
+	if (lb_op_serving(d, tcmu_dev_get_fd(d->tcmu_dev), &op, 0) < 0 &&
+	    !atomic_load_explicit(&op.done, memory_order_acquire))
+		MHVTL_ERR("Keeping %s", dir);
+}
+
+/*
+ * The nexus a target of ours has: lb_name() with ff, or for the single
+ * target of the old layout its name with the last byte ff.
+ */
+static void lb_expected_nexus(const char *wwn, char *out, size_t len)
+{
+	size_t n = strlen(wwn);
+
+	if (n >= len)
+		n = len - 1;
+	memcpy(out, wwn, n);
+	out[n] = '\0';
+	if (lb_legacy[0] && !strcmp(wwn, lb_legacy)) {
+		if (n >= 2)
+			out[n - 2] = out[n - 1] = 'f';
+	} else if (strlen(lb_prefix) + 2 <= n) {
+		out[strlen(lb_prefix)] = out[strlen(lb_prefix) + 1] = 'f';
+	}
+}
+
+/*
+ * The I_T nexus of a TPG directory: "" if it has none, which tcm_loop
+ * reports as ENODEV (tcm_loop_tpg_nexus_show()). Returns -1 if it cannot
+ * be read for any other reason.
+ */
+static int lb_read_nexus(const char *tpg, char *out, size_t len)
+{
+	char path[1100];
+
+	out[0] = '\0';
+	snprintf(path, sizeof(path), "%s/nexus", tpg);
+	if (configfs_read(path, out, len) < 0) {
+		int err = errno;
+
+		out[0] = '\0';
+		return err == ENODEV ? 0 : -1;
+	}
+	out[strcspn(out, "\n")] = '\0';
+	return 0;
+}
+
+/*
+ * Whether the handler may remove target <wwn>, whose name lb_name_ours()
+ * accepts and whose LUNs link to no backstore but ours (lb_count_links()).
+ * It must look like one the handler builds: no TPG but tpgt_1, and on it
+ * the nexus we generate, or no nexus at all. A target is left with no
+ * nexus only by a handler stopped between creating the TPG and writing
+ * the nexus; a mhVTL backstore linked from it, or nothing at all, is no
+ * sign of anyone else. A nexus that cannot be read counts as foreign.
+ * Returns NULL if ours, otherwise why not.
+ */
+static const char *lb_target_foreign(const char *wwn)
+{
+	char tdir[512], tpg[1024], cur[128], want[80];
+	const char *why = NULL;
+	struct dirent *e;
+	DIR *d;
+
+	lb_expected_nexus(wwn, want, sizeof(want));
+	snprintf(tdir, sizeof(tdir), CONFIGFS_TARGET "/loopback/%s", wwn);
+	d = opendir(tdir);
+	if (!d)
+		return "cannot be read";
+	while (!why && (e = readdir(d))) {
+		if (strncmp(e->d_name, "tpgt_", 5))
+			continue;
+		if (strcmp(e->d_name, "tpgt_1")) {
+			why = "has a TPG mhVTL does not create";
+			break;
+		}
+		snprintf(tpg, sizeof(tpg), "%s/%s", tdir, e->d_name);
+		if (lb_read_nexus(tpg, cur, sizeof(cur)) < 0)
+			why = "has a nexus that cannot be read";
+		else if (cur[0] && strcmp(cur, want))
+			why = "has a nexus that is not mhVTL's";
+	}
+	closedir(d);
+	return why;
+}
+
+/* device.conf as read once by lb_prune() */
+static struct fab_topology lb_plan_topo;
+static int lb_plan_ok;
+
+static void lb_plan_load(void)
+{
+	char err[256] = "";
+
+	lb_plan_ok = lb_read_topology(&lb_plan_topo, err, sizeof(err)) == 0;
+	if (!lb_plan_ok)
+		MHVTL_ERR("%s: %s: keeping the loopback LUNs left by an earlier run as they are",
+			  device_conf, err);
+}
+
+enum lb_verdict { LB_KEEP, LB_STALE, LB_UNKNOWN };
+
+/*
+ * Is backstore <bs> (minor) on LUN <lun> of target <wwn> where the plan
+ * puts it? Stale only if the plan was read and clearly puts it elsewhere
+ * or not at all; unknown if the plan, or this device's part of it, could
+ * not be worked out.
+ */
+static enum lb_verdict lb_plan_verdict(int minor, const char *bs,
+				       const char *wwn, unsigned lun,
+				       char *err, size_t elen)
+{
+	static struct fab_target t;
+	char pwwn[80];
+	int i, l, listed = 0;
+
+	if (!lb_plan_ok) {
+		snprintf(err, elen, "no plan from device.conf (see above)");
+		return LB_UNKNOWN;
+	}
+	for (i = 0; i < lb_plan_topo.n; i++)
+		if (lb_plan_topo.devs[i].id == minor)
+			listed = 1;
+	if (!listed)
+		return LB_STALE;
+	l = fab_device_lun(&lb_plan_topo, minor, &t, err, elen);
+	if (l < 0)
+		return LB_UNKNOWN;
+	if (t.id >= MAX_DEVICES) {
+		snprintf(err, elen, "library %ld: ID not below %d", t.id,
+			 MAX_DEVICES);
+		return LB_UNKNOWN;
+	}
+	lb_name((unsigned)t.id, 0, pwwn, sizeof(pwwn));
+	if (strcmp(pwwn, wwn) || (unsigned)l != lun)
+		return LB_STALE;
+	for (i = 0; i < t.n_luns; i++)
+		if (t.luns[i].lun == (unsigned)l)
+			return strcmp(t.luns[i].backstore, bs) ? LB_STALE : LB_KEEP;
+	return LB_STALE;
+}
+
+/*
+ * Remove our loopback targets, or with keep set only what device.conf no
+ * longer places there. A target is ours if lb_name_ours() and none of its
+ * LUNs links to a backstore that is not ours: a target someone else
+ * manages under such a name, or with another nexus, is left alone. With
+ * keep, a LUN stays if it is where device.conf puts its backstore, so a
+ * restarted handler reuses it, as it reuses the backstore, and the host
+ * keeps its device nodes; it also stays when device.conf cannot be read
+ * or does not place that device (lb_plan_verdict()). Call with lb_lock
+ * held, and with no LUN being mapped.
+ */
+static void lb_prune(int keep, const char *why)
+{
+	char tdir[512], ldir[1024], lun[1536], link[2048], bs[FAB_BS_MAX];
+	char err[256];
+	DIR *top, *td, *ld, *ud;
+	struct dirent *e, *te, *le, *ue;
+	struct stat st;
+
+	if (keep)
+		lb_plan_load();
+	top = opendir(CONFIGFS_TARGET "/loopback");
+	while (top && (e = readdir(top))) {
+		int ours, others, left = 0;
+		const char *foreign;
+
+		if (!lb_name_ours(e->d_name))
+			continue;
+		lb_count_links(e->d_name, &ours, &others);
+		if (others) {
+			MHVTL_ERR("Loopback target %s has LUNs that are not mhVTL's, leaving it alone",
+				  e->d_name);
+			continue;
+		}
+		foreign = lb_target_foreign(e->d_name);
+		if (foreign) {
+			MHVTL_ERR("Loopback target %s %s, leaving it alone",
+				  e->d_name, foreign);
+			continue;
+		}
+		snprintf(tdir, sizeof(tdir), CONFIGFS_TARGET "/loopback/%s",
+			 e->d_name);
+		td = opendir(tdir);
+		while (td && (te = readdir(td))) {
+			int tleft = 0;
+
+			if (strncmp(te->d_name, "tpgt_", 5))
+				continue;
+			snprintf(ldir, sizeof(ldir), "%s/%s/lun", tdir, te->d_name);
+			ld = opendir(ldir);
+			while (ld && (le = readdir(ld))) {
+				int minor = -1, links = 0;
+				unsigned n;
+
+				if (strncmp(le->d_name, "lun_", 4))
+					continue;
+				snprintf(lun, sizeof(lun), "%s/%s", ldir, le->d_name);
+				ud = opendir(lun);
+				while (ud && (ue = readdir(ud))) {
+					snprintf(link, sizeof(link), "%s/%s", lun,
+						 ue->d_name);
+					if (lstat(link, &st) == 0 &&
+					    S_ISLNK(st.st_mode)) {
+						links++;
+						minor = lb_link_minor(link, bs,
+								      sizeof(bs));
+					}
+				}
+				if (ud)
+					closedir(ud);
+				if (keep && links == 1 && minor >= 0 &&
+				    !strcmp(te->d_name, "tpgt_1") &&
+				    sscanf(le->d_name, "lun_%u", &n) == 1) {
+					enum lb_verdict v;
+
+					err[0] = '\0';
+					v = lb_plan_verdict(minor, bs, e->d_name,
+							    n, err, sizeof(err));
+					if (v == LB_UNKNOWN)
+						MHVTL_ERR("Keeping %s/%s/%s (%s) as it is: %s",
+							  e->d_name, te->d_name,
+							  le->d_name, bs, err);
+					if (v != LB_STALE) {
+						tleft++;
+						continue;
+					}
+				}
+				MHVTL_LOG("Removing %s/%s/%s (%s)", e->d_name,
+					  te->d_name, le->d_name, why);
+				lb_rm_lun(lun, minor);
+			}
+			if (ld)
+				closedir(ld);
+			left += tleft;
+			if (tleft)
+				continue;
+			/* The nexus goes with the TPG */
+			snprintf(ldir, sizeof(ldir), "%s/%s", tdir, te->d_name);
+			if (rmdir(ldir) < 0)
+				MHVTL_ERR("rmdir %s: %s", ldir, strerror(errno));
+		}
+		if (td)
+			closedir(td);
+		if (left) {
+			MHVTL_LOG("Keeping loopback target %s with %d LUN(s)",
+				  e->d_name, left);
+			continue;
+		}
+		MHVTL_LOG("Removing loopback target %s (%s)", e->d_name, why);
+		if (rmdir(tdir) < 0)
+			MHVTL_ERR("rmdir %s: %s", tdir, strerror(errno));
+	}
+	if (top)
+		closedir(top);
+}
+
+/*
+ * Take lb_lock from a worker. Whoever holds it may be waiting on configfs
+ * while a LUN scan runs, and the scan, or the host's error handling after
+ * a command times out, waits for commands on any LUN of the host. So keep
+ * relaying this device's commands (its LUN may already be mapped) until
+ * the lock is ours.
+ */
+static void lb_lock_relaying(struct handler_device *d, int dev_fd)
+{
+	while (pthread_mutex_trylock(&lb_lock)) {
+		struct pollfd pfd = { .fd = dev_fd, .events = POLLIN };
+		int ret = poll(&pfd, 1, 10);
+
+		if (d->daemon_lost)
+			fail_batch(d);
+		else if (ret > 0)
+			relay_one_batch(d);
+	}
+}
+
+/*
+ * A LUN is about to be mapped: refuse once shutdown has begun, otherwise
+ * count it so shutdown waits for it before removing the targets.
+ */
+static int lb_map_begin(struct handler_device *d, int dev_fd)
+{
+	int ret = -1;
+
+	lb_lock_relaying(d, dev_fd);
+	if (!lb_stopping) {
+		lb_mapping++;
+		ret = 0;
+	}
+	pthread_mutex_unlock(&lb_lock);
+	return ret;
+}
+
+static void lb_map_end(struct handler_device *d, int dev_fd)
+{
+	lb_lock_relaying(d, dev_fd);
+	lb_mapping--;
+	pthread_cond_broadcast(&lb_cond);
+	pthread_mutex_unlock(&lb_lock);
+}
+
+/* Is the host's SCSI device for LUN <lun> of target <wwn> there? */
+static int lb_sdev_present(const char *wwn, unsigned lun)
+{
+	char path[512], addr[64];
+	unsigned host, tpgt;
+
+	snprintf(path, sizeof(path),
+		 CONFIGFS_TARGET "/loopback/%s/tpgt_1/address", wwn);
+	if (configfs_read(path, addr, sizeof(addr)) < 0 ||
+	    sscanf(addr, "%u:0:%u", &host, &tpgt) != 2)
+		return 0;
+	snprintf(path, sizeof(path), "/sys/bus/scsi/devices/%u:0:%u:%u",
+		 host, tpgt, lun);
+	return access(path, F_OK) == 0;
+}
+
+/*
+ * Find the target and LUN of device d in device.conf and create the target
+ * if it is not there yet; a failed attempt removes what it created.
+ * Called between lb_map_begin() and lb_map_end().
+ */
+static int lb_place(struct handler_device *d, int dev_fd)
+{
+	char err[256], path[512], tpg[600], npath[640], nexus[80], cur[128];
+	char bs[FAB_BS_MAX];
+	int made_target = 0, made_tpg = 0, ours, others, rc;
+	unsigned tid, lun;
+
+	lb_lock_relaying(d, dev_fd);
+	if (lb_lookup(d->minor, &tid, &lun, bs, sizeof(bs), err,
+		      sizeof(err)) < 0) {
+		MHVTL_ERR("[%s] not presented on this host: %s: %s", d->bs_name,
+			  device_conf, err);
+		goto fail;
+	}
+	lb_name(tid, 0, d->lb_wwn, sizeof(d->lb_wwn));
+	lb_name(tid, 1, nexus, sizeof(nexus));
+	d->lb_lun = lun;
+
+	snprintf(path, sizeof(path), CONFIGFS_TARGET "/loopback/%s", d->lb_wwn);
+	snprintf(tpg, sizeof(tpg), "%s/tpgt_1", path);
+	snprintf(npath, sizeof(npath), "%s/nexus", tpg);
+	if (mkdir(path, 0755) == 0) {
+		made_target = 1;
+	} else if (errno != EEXIST) {
+		MHVTL_ERR("[%s] mkdir %s: %s", d->bs_name, path, strerror(errno));
+		goto fail;
+	} else {
+		/*
+		 * Ours only if another worker of this handler, or an earlier
+		 * run that lb_prune() kept, built it: our nexus on tpgt_1 and
+		 * no LUN linking anything else. An empty one is not ours
+		 * either: lb_prune() removed those at startup, and ours get
+		 * their nexus before lb_lock is released.
+		 */
+		rc = lb_read_nexus(tpg, cur, sizeof(cur));
+		lb_count_links(d->lb_wwn, &ours, &others);
+		if (rc < 0 || others || strcmp(cur, nexus)) {
+			MHVTL_ERR("[%s] not presented on this host: loopback target %s is not mhVTL's (%s)",
+				  d->bs_name, d->lb_wwn,
+				  others ? "LUNs linking other backstores" :
+				  rc < 0 ? "nexus cannot be read" :
+				  cur[0] ? "another nexus" : "no nexus");
+			goto fail;
+		}
+		pthread_mutex_unlock(&lb_lock);
+		return 0;
+	}
+	if (mkdir(tpg, 0755) < 0) {
+		MHVTL_ERR("[%s] mkdir %s: %s", d->bs_name, tpg, strerror(errno));
+		goto undo;
+	}
+	made_tpg = 1;
+	if (configfs_write(npath, nexus) < 0) {
+		MHVTL_ERR("[%s] nexus %s for %s: %s", d->bs_name, nexus,
+			  d->lb_wwn, strerror(errno));
+		goto undo;
+	}
+	pthread_mutex_unlock(&lb_lock);
+	return 0;
+
+undo:
+	if (made_tpg && rmdir(tpg) < 0)
+		MHVTL_ERR("rmdir %s: %s", tpg, strerror(errno));
+	if (made_target && rmdir(path) < 0)
+		MHVTL_ERR("rmdir %s: %s", path, strerror(errno));
+fail:
+	d->lb_wwn[0] = '\0';
+	pthread_mutex_unlock(&lb_lock);
+	return -1;
+}
+
 /* ---- Per-device worker thread ---- */
 
 static void *device_worker(void *arg)
@@ -767,80 +1466,131 @@ wait_uio:
 	 * The symlink is done inline because we're in a worker thread —
 	 * the main thread continues processing netlink events.
 	 */
-	if (target_wwn[0]) {
+	if (loopback && lb_map_begin(d, dev_fd) < 0) {
+		MHVTL_LOG("[%s] Shutting down, LUN not mapped", d->bs_name);
+	} else if (loopback && !(reused && d->lun_mapped) && lb_place(d, dev_fd) < 0) {
+		d->lun_mapped = 0;
+		lb_map_end(d, dev_fd);
+	} else if (loopback) {
 		char lun_dir[512], link_path[512], bs_path[512];
-
-		/* Map device.conf target:lun to a unique LIO LUN index.
-		 * Use target * 256 + lun to preserve the topology. */
-		unsigned lun_idx = d->target * 256 + d->lun;
+		unsigned lun_idx = d->lb_lun;
 
 		snprintf(lun_dir, sizeof(lun_dir),
 			 CONFIGFS_TARGET "/loopback/%s/tpgt_1/lun/lun_%u",
-			 target_wwn, lun_idx);
-		mkdir(lun_dir, 0755);
+			 d->lb_wwn, lun_idx);
+		if (mkdir(lun_dir, 0755) < 0 && errno != EEXIST) {
+			MHVTL_ERR("[%s] mkdir %s: %s", d->bs_name, lun_dir,
+				  strerror(errno));
+			d->lun_mapped = 0;
+			lb_map_end(d, dev_fd);
+			goto mapped;
+		}
 
 		snprintf(link_path, sizeof(link_path), "%s/%s", lun_dir, d->bs_name);
 		snprintf(bs_path, sizeof(bs_path),
 			 CONFIGFS_TARGET "/core/user_0/%s", d->bs_name);
 
 		/* A reused backstore is still mapped. Keep the LUN, so the
-		 * host keeps its st and sg nodes for the drive. If the daemon
-		 * died during the scan, the host has no device for the LUN:
-		 * map it again so the host scans it again. */
+		 * host keeps its st and sg nodes for the drive; also one that
+		 * an earlier handler mapped where device.conf puts it
+		 * (lb_prune()). If the daemon died during the scan, the host
+		 * has no device for the LUN: map it again so the host scans
+		 * it again. */
 		struct stat lst;
-		if (reused && d->lun_mapped &&
-		    lstat(link_path, &lst) == 0 && S_ISLNK(lst.st_mode)) {
-			MHVTL_LOG("[%s] LUN %u already mapped", d->bs_name, lun_idx);
+		if (reused && lstat(link_path, &lst) == 0 && S_ISLNK(lst.st_mode) &&
+		    (d->lun_mapped || lb_sdev_present(d->lb_wwn, lun_idx))) {
+			MHVTL_LOG("[%s] LUN %u of %s already mapped", d->bs_name,
+				  lun_idx, d->lb_wwn);
+			d->lun_mapped = 1;
+			lb_map_end(d, dev_fd);
 			goto mapped;
 		}
 
-		/* Remove stale symlinks */
+		/*
+		 * A link of ours left on this LUN (the scan did not finish) is
+		 * removed, while this worker serves the ring the removal waits
+		 * on. Another backstore on this LUN is left alone: its device
+		 * may be in use, so this one is not mapped.
+		 */
+		char held[256] = "";
 		DIR *ld = opendir(lun_dir);
 		if (ld) {
 			struct dirent *le;
 			while ((le = readdir(ld)) != NULL) {
-				char lp[512];
+				struct lb_op op = { .kind = LB_UNLINK };
 				struct stat st;
-				snprintf(lp, sizeof(lp), "%s/%s", lun_dir, le->d_name);
-				if (lstat(lp, &st) == 0 && S_ISLNK(st.st_mode))
-					unlink(lp);
+				char obs[FAB_BS_MAX] = "";
+
+				snprintf(op.path, sizeof(op.path), "%s/%s",
+					 lun_dir, le->d_name);
+				if (lstat(op.path, &st) < 0 || !S_ISLNK(st.st_mode))
+					continue;
+				if (lb_link_minor(op.path, obs, sizeof(obs)) !=
+				    (int)d->minor || strcmp(obs, d->bs_name)) {
+					snprintf(held, sizeof(held), "%s",
+						 obs[0] ? obs : le->d_name);
+					continue;
+				}
+				if (lb_op_serving(d, dev_fd, &op, 1) < 0)
+					snprintf(held, sizeof(held),
+						 "a link it cannot remove (%s)",
+						 strerror(op.err));
 			}
 			closedir(ld);
 		}
-
-		/* The symlink triggers INQUIRY. We spawn a thread for
-		 * the blocking symlink while the worker handles INQUIRY
-		 * from the UIO ring (via NOT_HANDLED → LIO SPC emulation).
-		 */
-		struct lun_map_args lma = {
-			.done = 0, .result = -1
-		};
-		strncpy(lma.bs_path, bs_path, sizeof(lma.bs_path) - 1);
-		strncpy(lma.link_path, link_path, sizeof(lma.link_path) - 1);
-
-		pthread_t lun_thread;
-		pthread_create(&lun_thread, NULL, lun_map_thread, &lma);
-
-		/* Relay CDBs to daemon while symlink thread blocks.
-		 * The daemon is in its poll loop (REGISTER_OK was
-		 * sent above + 500ms wait). INQUIRY gets properly
-		 * handled by the daemon's processCommand. */
-		while (!lma.done) {
-			struct pollfd pfd = { .fd = dev_fd, .events = POLLIN };
-			int ret = poll(&pfd, 1, 500);
-			if (d->daemon_lost)
-				fail_batch(d);
-			else if (ret > 0)
-				relay_one_batch(d);
+		if (held[0]) {
+			MHVTL_ERR("[%s] LUN %u of %s already holds %s, not mapped",
+				  d->bs_name, lun_idx, d->lb_wwn, held);
+			d->lun_mapped = 0;
+			lb_map_end(d, dev_fd);
+			goto mapped;
 		}
-		pthread_join(lun_thread, NULL);
+
+		/*
+		 * The symlink triggers INQUIRY, which the helper thread waits
+		 * for while this worker relays it to the daemon (REGISTER_OK
+		 * was sent above + 500 ms wait).
+		 */
+		struct lb_op lma = { .kind = LB_SYMLINK };
+		snprintf(lma.path, sizeof(lma.path), "%s", link_path);
+		snprintf(lma.target, sizeof(lma.target), "%s", bs_path);
+		lb_op_serving(d, dev_fd, &lma, 1);
+
+		/*
+		 * Shutdown began while linking: take the link back, so
+		 * nothing appears after the handler removed the targets.
+		 */
+		if (lma.result == 0) {
+			int stopping;
+
+			lb_lock_relaying(d, dev_fd);
+			stopping = lb_stopping;
+			pthread_mutex_unlock(&lb_lock);
+			if (stopping) {
+				struct lb_op undo = { .kind = LB_UNLINK };
+
+				snprintf(undo.path, sizeof(undo.path), "%s",
+					 link_path);
+				if (lb_op_serving(d, dev_fd, &undo, 1) < 0)
+					MHVTL_ERR("[%s] LUN %u of %s stays linked: %s",
+						  d->bs_name, lun_idx, d->lb_wwn,
+						  strerror(undo.err));
+				lma.result = -1;
+				lma.err = ECANCELED;
+			}
+		}
 
 		if (lma.result == 0)
-			MHVTL_LOG("[%s] Mapped LUN %u (target %u, lun %u)",
-				   d->bs_name, lun_idx, d->target, d->lun);
+			MHVTL_LOG("[%s] Mapped LUN %u of %s",
+				   d->bs_name, lun_idx, d->lb_wwn);
+		else if (lma.err == ECANCELED)
+			MHVTL_LOG("[%s] Shutting down, LUN %u of %s not mapped",
+				  d->bs_name, lun_idx, d->lb_wwn);
 		else
-			MHVTL_ERR("[%s] LUN mapping failed", d->bs_name);
+			MHVTL_ERR("[%s] LUN mapping failed: %s", d->bs_name,
+				  strerror(lma.err));
 		d->lun_mapped = lma.result == 0 && !d->daemon_lost;
+		lb_map_end(d, dev_fd);
 	}
 
 mapped:
@@ -900,7 +1650,8 @@ static int create_infrastructure(const char *conf_path)
 	char path[512];
 	FILE *fp;
 	char line[256];
-	const char *loopback = getenv("MHVTL_TCMU_LOOPBACK");
+	const char *env = getenv("MHVTL_TCMU_LOOPBACK");
+	int have_conf;
 
 	snprintf(device_conf, sizeof(device_conf), "%s", conf_path);
 
@@ -909,72 +1660,61 @@ static int create_infrastructure(const char *conf_path)
 	mkdir(path, 0755);
 
 	/*
-	 * The loopback target presents the devices on this host. A host that
-	 * only exports them to remote initiators (mhvtl-fabrics) can turn it
-	 * off; target_wwn then stays empty and no LUN is mapped.
+	 * Target names start with the first NAA in device.conf, its last two
+	 * bytes left out: lb_name() puts the library ID there.
 	 */
-	target_wwn[0] = '\0';
-	if (loopback && (!strcasecmp(loopback, "no") || !strcmp(loopback, "0") ||
-			 !strcasecmp(loopback, "false") ||
-			 !strcasecmp(loopback, "off"))) {
-		MHVTL_LOG("Loopback disabled (MHVTL_TCMU_LOOPBACK=%s)", loopback);
+	lb_prefix[0] = '\0';
+	lb_legacy[0] = '\0';
+	fp = fopen(conf_path, "r");
+	have_conf = fp != NULL;
+	while (fp && fgets(line, sizeof(line), fp)) {
+		char naa[64], *dst = lb_prefix;
+
+		if (sscanf(line, " NAA: %63s", naa) != 1)
+			continue;
+		dst += sprintf(dst, "naa.");
+		for (char *p = naa; *p && dst < lb_prefix + sizeof(lb_prefix) - 1; p++)
+			if (*p != ':')
+				*dst++ = *p;
+		*dst = '\0';
+		snprintf(lb_legacy, sizeof(lb_legacy), "%s", lb_prefix);
+		if (strlen(lb_prefix) > 8)
+			lb_prefix[strlen(lb_prefix) - 4] = '\0';
+		else
+			lb_prefix[0] = '\0';
+		break;
+	}
+	if (fp)
+		fclose(fp);
+
+	/*
+	 * The loopback targets present the devices on this host. A host that
+	 * only exports them to remote initiators (mhvtl-fabrics) can turn it
+	 * off; then no LUN is mapped.
+	 */
+	loopback = 0;
+	if (env && (!strcasecmp(env, "no") || !strcmp(env, "0") ||
+		    !strcasecmp(env, "false") || !strcasecmp(env, "off"))) {
+		MHVTL_LOG("Loopback disabled (MHVTL_TCMU_LOOPBACK=%s)", env);
 		return 0;
 	}
-	if (loopback && strcasecmp(loopback, "yes") && strcmp(loopback, "1") &&
-	    strcasecmp(loopback, "true") && strcasecmp(loopback, "on"))
+	if (env && strcasecmp(env, "yes") && strcmp(env, "1") &&
+	    strcasecmp(env, "true") && strcasecmp(env, "on"))
 		MHVTL_ERR("MHVTL_TCMU_LOOPBACK=%s not understood; loopback stays on",
-			  loopback);
+			  env);
 
-	/* Parse first NAA from device.conf for target WWN */
-	fp = fopen(conf_path, "r");
-	if (!fp) {
-		MHVTL_ERR("Cannot open %s", conf_path);
+	if (!lb_prefix[0]) {
+		MHVTL_ERR("No NAA found in %s%s", conf_path,
+			  have_conf ? "" : " (cannot open it)");
 		return -1;
 	}
 
-	while (fgets(line, sizeof(line), fp)) {
-		char naa[64];
-		if (sscanf(line, " NAA: %63s", naa) == 1 && !target_wwn[0]) {
-			char *dst = target_wwn;
-			dst += sprintf(dst, "naa.");
-			for (char *p = naa; *p; p++)
-				if (*p != ':') *dst++ = *p;
-			*dst = '\0';
-			strcpy(nexus_wwn, target_wwn);
-			int len = strlen(nexus_wwn);
-			if (len >= 2) {
-				nexus_wwn[len - 2] = 'f';
-				nexus_wwn[len - 1] = 'f';
-			}
-			break;
-		}
-	}
-	fclose(fp);
-
-	if (!target_wwn[0]) {
-		MHVTL_ERR("No NAA found in %s", conf_path);
-		return -1;
-	}
-
-	/* Create loopback target + nexus */
+	/* Targets are created as their devices register (lb_place()) */
 	snprintf(path, sizeof(path), CONFIGFS_TARGET "/loopback");
 	mkdir(path, 0755);
-	snprintf(path, sizeof(path), CONFIGFS_TARGET "/loopback/%s", target_wwn);
-	mkdir(path, 0755);
-	snprintf(path, sizeof(path), CONFIGFS_TARGET "/loopback/%s/tpgt_1", target_wwn);
-	mkdir(path, 0755);
+	loopback = 1;
 
-	snprintf(path, sizeof(path),
-		 CONFIGFS_TARGET "/loopback/%s/tpgt_1/nexus", target_wwn);
-	{
-		char cur[128] = {0};
-		int fd = open(path, O_RDONLY);
-		if (fd >= 0) { read(fd, cur, sizeof(cur) - 1); close(fd); }
-		if (cur[0] == '\0' || cur[0] == '\n')
-			configfs_write(path, nexus_wwn);
-	}
-
-	MHVTL_LOG("Infrastructure created: target=%s nexus=%s", target_wwn, nexus_wwn);
+	MHVTL_LOG("Infrastructure created: loopback targets %s00<ID>", lb_prefix);
 	return 0;
 }
 
@@ -1044,6 +1784,17 @@ int main(int argc, char *argv[])
 	}
 	master_fd = tcmulib_get_master_fd(tcmu_ctx);
 	MHVTL_LOG("libtcmu initialized (master_fd=%d)", master_fd);
+
+	/*
+	 * What an earlier handler left: keep the LUNs that are where
+	 * device.conf puts them, remove the rest (all of them if loopback is
+	 * off). Done now that libtcmu holds the existing backstores, so
+	 * lb_rm_lun() can fail the commands their rings still hold, and
+	 * before any daemon registers.
+	 */
+	pthread_mutex_lock(&lb_lock);
+	lb_prune(loopback, "left by an earlier run");
+	pthread_mutex_unlock(&lb_lock);
 
 	/* Set up signal handlers */
 	memset(&sa, 0, sizeof(sa));
@@ -1181,37 +1932,33 @@ int main(int argc, char *argv[])
 	 * every command it has outstanding. A command left in a ring
 	 * nobody reads would hold that up until cmd_time_out.
 	 */
-	if (target_wwn[0]) {
-		char path[512];
-		for (i = 0; i < MAX_DEVICES; i++) {
-			if (!devices[i].bs_name[0])
-				continue;
+	pthread_mutex_lock(&lb_lock);
+	lb_stopping = 1;
+	{
+		/*
+		 * No LUN is linked from now on (LB_SYMLINK checks lb_stopping,
+		 * and a mapper that linked meanwhile takes its link back).
+		 * Wait for the mappings under way, which the workers keep
+		 * relaying, before removing the targets. This wait, not the
+		 * whole shutdown, gives up after LB_DRAIN_SEC, which leaves
+		 * room in the unit's TimeoutStopSec (10 s) for the rest; the
+		 * targets are then left to the next start, whose lb_prune()
+		 * removes or keeps them.
+		 */
+		struct timespec ts;
 
-			unsigned lun_idx = devices[i].target * 256 + devices[i].lun;
-
-			/* Remove symlink */
-			snprintf(path, sizeof(path),
-				 CONFIGFS_TARGET "/loopback/%s/tpgt_1/lun/lun_%u/%s",
-				 target_wwn, lun_idx, devices[i].bs_name);
-			unlink(path);
-
-			/* Remove LUN dir */
-			snprintf(path, sizeof(path),
-				 CONFIGFS_TARGET "/loopback/%s/tpgt_1/lun/lun_%u",
-				 target_wwn, lun_idx);
-			rmdir(path);
-		}
-
-		/* Remove TPGT (nexus is auto-removed) */
-		snprintf(path, sizeof(path),
-			 CONFIGFS_TARGET "/loopback/%s/tpgt_1", target_wwn);
-		rmdir(path);
-
-		/* Remove loopback target */
-		snprintf(path, sizeof(path),
-			 CONFIGFS_TARGET "/loopback/%s", target_wwn);
-		rmdir(path);
+		clock_gettime(CLOCK_REALTIME, &ts);
+		ts.tv_sec += LB_DRAIN_SEC;
+		while (lb_mapping > 0 &&
+		       pthread_cond_timedwait(&lb_cond, &lb_lock, &ts) != ETIMEDOUT)
+			;
+		if (lb_mapping > 0)
+			MHVTL_ERR("%d LUN mapping(s) still under way after %d s, leaving the loopback targets to the next start",
+				  lb_mapping, LB_DRAIN_SEC);
+		else
+			lb_prune(0, "shutdown");
 	}
+	pthread_mutex_unlock(&lb_lock);
 
 	/*
 	 * Block the backstores before stopping the workers. A command that

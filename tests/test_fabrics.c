@@ -257,6 +257,60 @@ void test_plan_base_name_required(void)
 	TEST_CHECK(!strcmp(conf.targets[0].wwn, W10));
 }
 
+/* mhvtl_tcmu_handler's tcm_loop layout: the same LUNs, found per device */
+void test_device_lun(void)
+{
+	static const char dup[] =
+		"Library: 10 CHANNEL: 00 TARGET: 00 LUN: 00\n"
+		"Drive: 11 CHANNEL: 00 TARGET: 01 LUN: 00\n"
+		" Library ID: 10 Slot: 01\n"
+		"Drive: 12 CHANNEL: 00 TARGET: 02 LUN: 00\n"
+		" Library ID: 10 Slot: 01\n"
+		"Drive: 13 CHANNEL: 00 TARGET: 03 LUN: 00\n"
+		" Library ID: 20 Slot: 01\n"
+		"Library: 30 CHANNEL: 00 TARGET: 08 LUN: 00\n"
+		"Drive: 31 CHANNEL: 00 TARGET: 09 LUN: 00\n"
+		" Library ID: 30 Slot: 04\n";
+	static struct fab_topology topo;
+	static struct fab_target t;
+	struct {
+		long	id, target;
+		int	lun;
+	} ok[] = {
+		{ 10, 10, 0 }, { 11, 10, 1 }, { 12, 10, 2 },
+		{ 30, 30, 0 }, { 31, 30, 4 },	/* LUN = Slot */
+		{ 50, 50, 0 },			/* standalone drive */
+	};
+	FILE	*fp = mem(DEVICE_CONF);
+	size_t	 i;
+
+	TEST_ASSERT(fab_topology_parse(fp, &topo, err, sizeof(err)) == 0);
+	fclose(fp);
+	for (i = 0; i < sizeof(ok) / sizeof(ok[0]); i++) {
+		int lun = fab_device_lun(&topo, ok[i].id, &t, err, sizeof(err));
+
+		TEST_CHECK_(lun == ok[i].lun && t.id == ok[i].target,
+			    "device %ld: LUN %d of target %ld (%s)", ok[i].id,
+			    lun, t.id, lun < 0 ? err : "");
+	}
+	TEST_CHECK(fab_device_lun(&topo, 30, &t, err, sizeof(err)) == 0 &&
+		   t.n_luns == 2 && t.luns[1].lun == 4 &&
+		   !strcmp(t.luns[1].backstore, "tape31"));
+	TEST_CHECK(fab_device_lun(&topo, 99, &t, err, sizeof(err)) < 0);
+	TEST_MSG("%s", err);
+
+	fp = mem(dup);
+	TEST_ASSERT(fab_topology_parse(fp, &topo, err, sizeof(err)) == 0);
+	fclose(fp);
+	/* Two drives in one slot: that library fails, others do not */
+	TEST_CHECK(fab_device_lun(&topo, 11, &t, err, sizeof(err)) < 0);
+	TEST_CHECK_(strstr(err, "LUN 1") != NULL, "error: %s", err);
+	TEST_CHECK(fab_device_lun(&topo, 31, &t, err, sizeof(err)) == 4);
+	/* A drive whose library is not in device.conf */
+	TEST_CHECK(fab_device_lun(&topo, 13, &t, err, sizeof(err)) < 0);
+	TEST_MSG("%s", err);
+}
+
 /* ---- configfs engine against a fake tree ---- */
 
 static char root[256], state[300];
@@ -609,6 +663,7 @@ TEST_LIST = {
 	{ "plan_library", test_plan_library },
 	{ "plan_errors", test_plan_errors },
 	{ "plan_base_name_required", test_plan_base_name_required },
+	{ "device_lun", test_device_lun },
 	{ "apply_builds_tree", test_apply_builds_tree },
 	{ "apply_reconciles", test_apply_reconciles },
 	{ "apply_prunes_lun", test_apply_prunes_lun },

@@ -212,9 +212,11 @@ starts them again, which starts the handler. A restart returns any loaded
 cartridge to its slot, as a restart of mhvtl.target does.
 
 From a source tree, scripts/switch_backend.sh tcmu does the same (and
-"mhvtl" switches back). The devices appear on this host through tcm_loop;
-MHVTL_TCMU_LOOPBACK=no in mhvtl.conf skips that on a host that only
-exports them.
+"mhvtl" switches back). The devices appear on this host through tcm_loop,
+laid out as the iSCSI export below: one SCSI host per library (the changer
+is LUN 0, each drive the LUN of its slot in device.conf) and one per
+standalone drive (LUN 0). MHVTL_TCMU_LOOPBACK=no in mhvtl.conf skips that
+on a host that only exports them.
 
 Export over iSCSI:
 ------------------

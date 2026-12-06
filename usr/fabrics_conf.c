@@ -534,10 +534,38 @@ static int add_lun(struct fab_target *t, unsigned lun, const char *prefix,
 	return 0;
 }
 
+/* The LUNs of target t, which presents device d: a library or a standalone drive */
+static int plan_luns(struct fab_target *t, const struct fab_dev *d,
+		     const struct fab_topology *topo, char *errbuf, size_t errlen)
+{
+	int j;
+
+	if (!d->is_library)
+		return add_lun(t, 0, "tape", d->id, errbuf, errlen);
+	if (add_lun(t, 0, "lib", d->id, errbuf, errlen))
+		return -1;
+	for (j = 0; j < topo->n; j++) {
+		const struct fab_dev *drv = &topo->devs[j];
+
+		if (drv->is_library || drv->lib_id != d->id)
+			continue;
+		if (drv->slot < 1) {
+			set_err(errbuf, errlen, 0,
+				"drive %ld in library %ld has no Slot",
+				drv->id, d->id);
+			return -1;
+		}
+		if (add_lun(t, (unsigned)drv->slot, "tape", drv->id,
+			    errbuf, errlen))
+			return -1;
+	}
+	return 0;
+}
+
 int fab_plan(struct fab_conf *conf, const struct fab_topology *topo,
 	     char *errbuf, size_t errlen)
 {
-	int	i, j, k;
+	int	i, k;
 
 	for (i = 0; i < conf->n_targets; i++) {
 		struct fab_target	*t = &conf->targets[i];
@@ -583,29 +611,41 @@ int fab_plan(struct fab_conf *conf, const struct fab_topology *topo,
 				return -1;
 			}
 
-		if (!d->is_library) {
-			if (add_lun(t, 0, "tape", d->id, errbuf, errlen))
-				return -1;
-			continue;
-		}
-		if (add_lun(t, 0, "lib", d->id, errbuf, errlen))
+		if (plan_luns(t, d, topo, errbuf, errlen))
 			return -1;
-		for (j = 0; j < topo->n; j++) {
-			const struct fab_dev *drv = &topo->devs[j];
-
-			if (drv->is_library || drv->lib_id != d->id)
-				continue;
-			if (drv->slot < 1) {
-				set_err(errbuf, errlen, 0,
-					"drive %ld in library %ld has no Slot",
-					drv->id, d->id);
-				return -1;
-			}
-			if (add_lun(t, (unsigned)drv->slot, "tape", drv->id,
-				    errbuf, errlen))
-				return -1;
-		}
-
 	}
 	return 0;
+}
+
+int fab_device_lun(const struct fab_topology *topo, long id,
+		   struct fab_target *t, char *errbuf, size_t errlen)
+{
+	const struct fab_dev	*d = find_dev(topo, id), *owner = d;
+	char			 bs[FAB_BS_MAX];
+	int			 i;
+
+	memset(t, 0, sizeof(*t));
+	if (!d) {
+		set_err(errbuf, errlen, 0, "no Library or Drive %ld in device.conf",
+			id);
+		return -1;
+	}
+	if (!d->is_library && d->lib_id >= 0) {
+		owner = find_dev(topo, d->lib_id);
+		if (!owner || !owner->is_library) {
+			set_err(errbuf, errlen, 0,
+				"drive %ld: no Library %ld in device.conf",
+				id, d->lib_id);
+			return -1;
+		}
+	}
+	t->id = owner->id;
+	if (plan_luns(t, owner, topo, errbuf, errlen))
+		return -1;
+	snprintf(bs, sizeof(bs), "%s%ld", d->is_library ? "lib" : "tape", id);
+	for (i = 0; i < t->n_luns; i++)
+		if (!strcmp(t->luns[i].backstore, bs))
+			return (int)t->luns[i].lun;
+	set_err(errbuf, errlen, 0, "device %ld has no LUN", id);
+	return -1;
 }
