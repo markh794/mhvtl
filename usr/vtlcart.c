@@ -1577,6 +1577,13 @@ cleanup:
 	return rc;
 }
 
+/* Release the cartridge path of a load that failed, which no unload follows */
+static int load_tape_failed(int rc) {
+	free(currentPCL);
+	currentPCL = NULL;
+	return rc;
+}
+
 /*
  * Attempt to load PCL - i.e. Open datafile and read in BOT header & MAM
  *
@@ -1624,14 +1631,14 @@ int load_tape(const char *pcl, uint8_t *sam_stat) {
 	/* Open the cartridge container and load + sanity-check its MAM. */
 	rc = cart_be->open_cartridge(currentPCL, 0);
 	if (rc == 3)
-		return 3;
+		return load_tape_failed(3);
 
 	/* A format newer than this release is refused whatever error_check
 	 * says: its blocks may mean something else here */
 	rc = cart_be->load_mam(&mam, sam_stat);
 	if (rc == 2 && (error_check || mam.tape_fmt_version > TAPE_FMT_VERSION_GCM)) {
 		cart_be->close_cartridge();
-		return 2;
+		return load_tape_failed(2);
 	}
 
 	/* Load all partitions. The per-partition state is MAX_PARTITIONS deep,
@@ -1651,7 +1658,7 @@ int load_tape(const char *pcl, uint8_t *sam_stat) {
 	/* Now initialize raw_pos by reading in the first header, if any. */
 	if (read_header(0, sam_stat)) {
 		cart_be->close_partition(c_pos->partition_id);
-		return 3;
+		return load_tape_failed(3);
 	}
 
 	return 0;
