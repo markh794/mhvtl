@@ -1752,9 +1752,21 @@ int write_filemarks(uint32_t count, uint8_t *sam_stat) {
 
 	if (count == 0) {
 		MHVTL_DBG(2, "Flushing data - 0 filemarks written");
-		cart_be->sync(CART_STREAM_DATA, c_pos->partition_id);
-		cart_be->sync(CART_STREAM_INDX, c_pos->partition_id);
-		cart_be->sync(CART_STREAM_META, c_pos->partition_id);
+		if (cart_be->sync(CART_STREAM_DATA, c_pos->partition_id)) {
+			sam_medium_error(E_WRITE_ERROR, sam_stat);
+			MHVTL_ERR("Sync CART_STREAM_DATA failed: %s", strerror(errno));
+			return -1;
+		}
+		if (cart_be->sync(CART_STREAM_INDX, c_pos->partition_id)) {
+			sam_medium_error(E_WRITE_ERROR, sam_stat);
+			MHVTL_ERR("Sync CART_STREAM_INDX failed: %s", strerror(errno));
+			return -1;
+		}
+		if (cart_be->sync(CART_STREAM_META, c_pos->partition_id)) {
+			sam_medium_error(E_WRITE_ERROR, sam_stat);
+			MHVTL_ERR("Sync CART_STREAM_META failed: %s", strerror(errno));
+			return -1;
+		}
 
 		return 0;
 	}
@@ -1814,9 +1826,21 @@ int write_filemarks(uint32_t count, uint8_t *sam_stat) {
 
 	/* Provide the force-flush guarantee. */
 
-	cart_be->sync(CART_STREAM_DATA, c_pos->partition_id);
-	cart_be->sync(CART_STREAM_INDX, c_pos->partition_id);
-	cart_be->sync(CART_STREAM_META, c_pos->partition_id);
+	if (cart_be->sync(CART_STREAM_DATA, c_pos->partition_id)) {
+		sam_medium_error(E_WRITE_ERROR, sam_stat);
+		MHVTL_ERR("Sync CART_STREAM_DATA failed: %s", strerror(errno));
+		return -1;
+	}
+	if (cart_be->sync(CART_STREAM_INDX, c_pos->partition_id)) {
+		sam_medium_error(E_WRITE_ERROR, sam_stat);
+		MHVTL_ERR("Sync CART_STREAM_INDX failed: %s", strerror(errno));
+		return -1;
+	}
+	if (cart_be->sync(CART_STREAM_META, c_pos->partition_id)) {
+		sam_medium_error(E_WRITE_ERROR, sam_stat);
+		MHVTL_ERR("Sync CART_STREAM_META failed: %s", strerror(errno));
+		return -1;
+	}
 
 	return mkEODHeader(blk_number, data_offset);
 }
