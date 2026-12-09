@@ -693,6 +693,16 @@ static void *device_worker(void *arg)
 	configfs_write(path, value);
 
 	/*
+	 * Set cmd_time_out for backstore.
+	 * For now, use MHVTL_LONG_CMD_TIMEOUT until it is decided, *where*
+	 * (in which config file) to configure this.
+	 */
+	snprintf(path, sizeof(path),
+		 CONFIGFS_TARGET "/core/user_0/%s/attrib/cmd_time_out", d->bs_name);
+	snprintf(value, sizeof(value), "%d", MHVTL_LONG_CMD_TIMEOUT);
+	configfs_write(path, value);
+
+	/*
 	 * LIO names its PR state file aptpl_<vpd_unit_serial>. Set it
 	 * before the LUN is linked: LIO refuses changes once exported.
 	 * INQUIRY VPD pages still come from the daemon.
