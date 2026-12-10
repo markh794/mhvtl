@@ -9,6 +9,8 @@
  * chosen index write fails; everything else is the real file backend.
  * A failed flush is injected by wrapping sync().  After a failed flush the
  * cartridge takes no more writes until it is unloaded.
+ * The data is written out in windows while it arrives; wrapping writeback()
+ * records the calls and injects a failed write-out.
  */
 #include "acutest.h"
 
@@ -20,6 +22,8 @@
 #include <ftw.h>
 #include <unistd.h>
 #include <sys/stat.h>
+#include <fcntl.h>
+#include <sys/syscall.h>
 
 #include "mhvtl_scsi.h"
 #include "vtllib.h"
@@ -31,6 +35,8 @@ char mhvtl_driver_name[] = "test_indx_rollback";
 
 #define BLK	512
 #define PCL	"INDX01"
+#define WINDOW	(8 * 1024 * 1024)	/* WRITEBACK_WINDOW of vtlcart.c */
+#define BIG	(WINDOW / 2)
 
 static struct cart_backend *orig_be;
 static struct cart_backend real_be;
@@ -38,7 +44,32 @@ static struct cart_backend fault_be;
 static int		   fail_indx_skip = -1;	/* index writes to pass first; -1 = off */
 static int		   fail_meta_write;	/* fail the next meta pwrite, once */
 static int		   fail_sync = -1;	/* stream whose next sync fails; -1 = off */
+static int		   fail_writeback = -1;	/* writeback calls to pass first; -1 = off */
+static int		   wb_calls;		/* writeback calls seen */
+static off_t		   wb_end[2];		/* end of the last call without and with wait */
 static char		   dir[PATH_MAX];
+
+/* sync_file_range() of the library: fails with sfr_errno while it is set */
+static int sfr_errno;		/* errno of a failing call; 0 = off */
+static int sfr_once;		/* clear sfr_errno after one failure */
+static int sfr_calls;		/* calls seen */
+
+int sync_file_range(int fd, off64_t offset, off64_t nbytes, unsigned int flags)
+{
+	sfr_calls++;
+	if (sfr_errno) {
+		errno = sfr_errno;
+		if (sfr_once)
+			sfr_errno = 0;
+		return -1;
+	}
+#ifdef SYS_sync_file_range
+	return (int)syscall(SYS_sync_file_range, fd, offset, nbytes, flags);
+#else
+	errno = ENOSYS;
+	return -1;
+#endif
+}
 
 static ssize_t fault_pwrite(enum cart_stream s, int partition, const void *buf,
 			    size_t len, off_t off)
@@ -65,6 +96,18 @@ static int fault_sync(enum cart_stream s, int partition)
 	return real_be.sync(s, partition);
 }
 
+static int fault_writeback(enum cart_stream s, int partition, off_t end,
+			   int wait)
+{
+	wb_calls++;
+	wb_end[!!wait] = end;
+	if (fail_writeback >= 0 && fail_writeback-- == 0) {
+		errno = EIO;
+		return -1;
+	}
+	return real_be.writeback(s, partition, end, wait);
+}
+
 /* Fail the index write that comes after skip successful ones, once. */
 static void inject_indx_fault(int skip)
 {
@@ -72,9 +115,12 @@ static void inject_indx_fault(int skip)
 	fault_be	= real_be;
 	fault_be.pwrite = fault_pwrite;
 	fault_be.sync	= fault_sync;
+	fault_be.writeback = fault_writeback;
 	orig_be		= cart_be;
 	cart_be		= &fault_be;
 	fail_indx_skip	= skip;
+	wb_calls	= 0;
+	wb_end[0] = wb_end[1] = -1;
 }
 
 static void inject_meta_fault(void)
@@ -89,12 +135,20 @@ static void inject_sync_fault(enum cart_stream s)
 	fail_sync = s;
 }
 
+/* Fail the writeback call that comes after skip successful ones, once. */
+static void inject_writeback_fault(int skip)
+{
+	inject_indx_fault(-1);
+	fail_writeback = skip;
+}
+
 static void clear_indx_fault(void)
 {
 	cart_be		= orig_be;
 	fail_indx_skip	= -1;
 	fail_meta_write	= 0;
 	fail_sync	= -1;
+	fail_writeback	= -1;
 }
 
 static int rm_entry(const char *path, const struct stat *sb, int type, struct FTW *ftw)
@@ -145,6 +199,14 @@ static int write_blk(uint8_t fill, uint8_t *ss)
 
 	memset(buf, fill, sizeof(buf));
 	return write_tape_block(buf, BLK, 0, NULL, 0, 0, 0, ss);
+}
+
+static int write_big(uint8_t fill, uint8_t *ss)
+{
+	static uint8_t buf[BIG];
+
+	memset(buf, fill, sizeof(buf));
+	return write_tape_block(buf, BIG, 0, NULL, 0, 0, 0, ss);
 }
 
 static void expect_read(uint8_t fill, uint8_t *ss)
@@ -396,6 +458,140 @@ static void test_failed_flush_stops_writes(void)
 	drop_tape(&ss);
 }
 
+static void test_data_is_written_out_in_windows(void)
+{
+	uint8_t ss = SAM_STAT_GOOD;
+
+	new_tape(&ss);
+	inject_indx_fault(-1);	/* records the writeback calls */
+	TEST_CHECK(write_big('a', &ss) == 0);
+	TEST_CHECK(wb_calls == 0);
+	TEST_CHECK(write_big('b', &ss) == 0);	/* completes window 0 */
+	TEST_CHECK(wb_calls == 2);
+	TEST_CHECK(wb_end[0] == BIG);
+	TEST_CHECK(wb_end[1] == 0);
+	TEST_CHECK(write_big('c', &ss) == 0);
+	TEST_CHECK(wb_calls == 2);
+	TEST_CHECK(write_big('d', &ss) == 0);	/* completes window 1 */
+	TEST_CHECK(wb_calls == 4);
+	TEST_CHECK(wb_end[0] == 3 * BIG);
+	TEST_CHECK(wb_end[1] == WINDOW);
+	clear_indx_fault();
+	TEST_CHECK(write_filemarks(1, &ss) == 0);
+
+	drop_tape(&ss);
+}
+
+static void test_failed_writeback_stops_writes(void)
+{
+	uint8_t ss = SAM_STAT_GOOD;
+	int	skip;
+
+	/* The call that starts the write-out fails, then the one that waits. */
+	for (skip = 0; skip < 2; skip++) {
+		TEST_CASE_("skip %d", skip);
+		new_tape(&ss);
+		TEST_ASSERT(write_big('a', &ss) == 0);
+
+		inject_writeback_fault(skip);
+		ss = SAM_STAT_GOOD;
+		TEST_CHECK(write_big('b', &ss) != 0);
+		TEST_CHECK(fail_writeback == -1);
+		clear_indx_fault();
+		expect_medium_error_write(&ss);
+		TEST_CHECK(current_tape_block() == 1);
+		TEST_CHECK(c_pos->blk_type == B_EOD);
+
+		/* No fault injected any more: still no writes. */
+		ss = SAM_STAT_GOOD;
+		TEST_CHECK(write_blk('c', &ss) != 0);
+		expect_medium_error_write(&ss);
+		ss = SAM_STAT_GOOD;
+		TEST_CHECK(write_filemarks(0, &ss) != 0);
+		expect_medium_error_write(&ss);
+
+		/* Unload ends it; the write-out of the real backend succeeds. */
+		unload_tape(&ss);
+		ss = SAM_STAT_GOOD;
+		TEST_ASSERT(load_tape(PCL, &ss) == 0);
+		TEST_CHECK(position_to_eod(&ss) == 0);
+		TEST_CHECK(current_tape_block() == 1);
+		TEST_CHECK(write_big('b', &ss) == 0);	/* completes a window */
+		TEST_CHECK(write_filemarks(1, &ss) == 0);
+
+		drop_tape(&ss);
+	}
+}
+
+static void test_backend_without_writeback(void)
+{
+	uint8_t ss = SAM_STAT_GOOD;
+
+	new_tape(&ss);
+	inject_indx_fault(-1);
+	fault_be.writeback = NULL;
+	TEST_CHECK(write_big('a', &ss) == 0);
+	TEST_CHECK(write_big('b', &ss) == 0);
+	clear_indx_fault();
+	TEST_CHECK(write_filemarks(1, &ss) == 0);
+
+	drop_tape(&ss);
+}
+
+/* A failed sync_file_range() stops writes like a failed flush */
+static void test_failed_sync_file_range_stops_writes(void)
+{
+	uint8_t ss = SAM_STAT_GOOD;
+	int	i;
+
+	new_tape(&ss);
+	sfr_calls = 0;
+	sfr_once = 1;
+	sfr_errno = EIO;
+	for (i = 0; i < 4; i++) {
+		ss = SAM_STAT_GOOD;
+		if (write_big('a' + i, &ss) != 0)
+			break;
+	}
+	TEST_CHECK(i < 4);
+	expect_medium_error_write(&ss);
+	TEST_CHECK(sfr_calls == 1);
+
+	ss = SAM_STAT_GOOD;
+	TEST_CHECK(write_blk('z', &ss) != 0);
+	expect_medium_error_write(&ss);
+
+	sfr_errno = 0;
+	drop_tape(&ss);
+}
+
+/* Without sync_file_range() (ENOSYS) nothing is written out early: no error */
+static void test_writeback_without_sync_file_range(void)
+{
+	static uint8_t buf[BIG];
+	uint8_t	       ss = SAM_STAT_GOOD;
+	int	       i;
+
+	new_tape(&ss);
+	sfr_calls = 0;
+	sfr_once = 0;
+	sfr_errno = ENOSYS;
+	for (i = 0; i < 4; i++)		/* two windows: calls with and without wait */
+		TEST_CHECK(write_big('a' + i, &ss) == 0);
+	TEST_CHECK(write_filemarks(1, &ss) == 0);
+	TEST_CHECK(sfr_calls == 3);
+	sfr_errno = 0;
+
+	rewind_tape(&ss);
+	for (i = 0; i < 4; i++) {
+		ss = SAM_STAT_GOOD;
+		TEST_CHECK(read_tape_block(buf, BIG, &ss) == BIG);
+		TEST_CHECK(buf[0] == 'a' + i && !memcmp(buf, buf + 1, BIG - 1));
+	}
+
+	drop_tape(&ss);
+}
+
 /* A new tape with block 1, filemark, block 2, filemark, block 3 */
 static void new_tape_with_two_files(uint8_t *ss)
 {
@@ -434,5 +630,10 @@ TEST_LIST = {
 	{"failed_meta_write_rolls_back_filemarks", test_failed_meta_write_rolls_back_filemarks},
 	{"failed_sync_rolls_back_filemarks", test_failed_sync_rolls_back_filemarks},
 	{"failed_flush_stops_writes", test_failed_flush_stops_writes},
+	{"data_is_written_out_in_windows", test_data_is_written_out_in_windows},
+	{"failed_writeback_stops_writes", test_failed_writeback_stops_writes},
+	{"backend_without_writeback", test_backend_without_writeback},
+	{"failed_sync_file_range_stops_writes", test_failed_sync_file_range_stops_writes},
+	{"writeback_without_sync_file_range", test_writeback_without_sync_file_range},
 	{"failed_meta_write_of_an_overwrite", test_failed_meta_write_of_an_overwrite},
 	{NULL, NULL}};

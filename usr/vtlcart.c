@@ -132,6 +132,24 @@ static int file_be_sync(enum cart_stream s, int partition)
 	return fsync(cart_stream_fd(s, partition));
 }
 
+static int file_be_writeback(enum cart_stream s, int partition, off_t end,
+			     int wait)
+{
+	unsigned int flags = SYNC_FILE_RANGE_WRITE;
+
+	/* sync_file_range() takes a length of 0 as "to the end" */
+	if (!end)
+		return 0;
+	if (wait)
+		flags |= SYNC_FILE_RANGE_WAIT_BEFORE |
+			 SYNC_FILE_RANGE_WAIT_AFTER;
+	/* Without the system call nothing is written out early */
+	if (sync_file_range(cart_stream_fd(s, partition), 0, end, flags) &&
+	    errno != ENOSYS)
+		return -1;
+	return 0;
+}
+
 static int file_be_fadvise_dontneed(enum cart_stream s, int partition)
 {
 	return posix_fadvise(cart_stream_fd(s, partition), 0, 0,
@@ -147,6 +165,7 @@ static struct cart_backend cart_backend_file = {
 	.pwrite			= file_be_pwrite,
 	.truncate		= file_be_truncate,
 	.sync			= file_be_sync,
+	.writeback		= file_be_writeback,
 	.fadvise_dontneed	= file_be_fadvise_dontneed,
 	.open_cartridge		= file_be_open_cartridge,
 	.close_cartridge	= file_be_close_cartridge,
@@ -1901,6 +1920,27 @@ static int keeps_key_in_header_blocks(uint32_t blk_number) {
 	return 0;
 }
 
+/*
+ * Keep the flush of a filemark short: when a block completes a window,
+ * start writing out the data before the block and wait for the data before
+ * the window. About two windows stay unwritten at most.
+ */
+#define WRITEBACK_WINDOW (8 * 1024 * 1024)
+
+static int pace_writeback(uint64_t off, uint32_t len) {
+	uint64_t window = off / WRITEBACK_WINDOW;
+
+	if (!cart_be->writeback || (off + len) / WRITEBACK_WINDOW == window)
+		return 0;
+	if (cart_be->writeback(CART_STREAM_DATA, c_pos->partition_id, off, 0) ||
+		cart_be->writeback(CART_STREAM_DATA, c_pos->partition_id,
+						   window * WRITEBACK_WINDOW, 1)) {
+		flush_failure("data");
+		return -1;
+	}
+	return 0;
+}
+
 const uint8_t *(*gcm_seal_hook)(const struct encryption *key,
 								struct blk_header *h,
 								const uint8_t *data, uint8_t *sam_stat);
@@ -1965,6 +2005,12 @@ int write_tape_block(const uint8_t *buffer, uint32_t blk_size,
 		c_pos->disk_blk_size = disk_blk_size = comp_size;
 	} else
 		c_pos->disk_blk_size = disk_blk_size = blk_size;
+
+	if (!null_media_type && pace_writeback(data_offset, disk_blk_size)) {
+		sam_medium_error(E_WRITE_ERROR, sam_stat);
+		mkEODHeader(blk_number, data_offset);
+		return -1;
+	}
 
 	if (encryptp != NULL && gcm_seal_hook) {
 		if (mam.tape_fmt_version < TAPE_FMT_VERSION_GCM &&
