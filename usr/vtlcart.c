@@ -442,24 +442,26 @@ static int check_for_overwrite(uint8_t *sam_stat) {
 	return 0;
 }
 
-static int check_filemarks_alloc(uint32_t count) {
-	uint32_t new_size;
+static int check_filemarks_alloc(uint8_t partition, uint32_t count) {
+	uint32_t  new_size;
+	uint32_t *map;
 
 	/* See if we have enough space allocated to hold 'count' filemarks.
 	   If not, realloc now.
 	*/
 
-	if (count > (uint32_t)filemark_alloc[c_pos->partition_id]) {
+	if (count > (uint32_t)filemark_alloc[partition]) {
 		new_size = ((count + FM_DELTA - 1) / FM_DELTA) * FM_DELTA;
 
-		filemarks[c_pos->partition_id] = (uint32_t *)realloc(filemarks[c_pos->partition_id],
-															 new_size * sizeof(*filemarks[c_pos->partition_id]));
-		if (filemarks[c_pos->partition_id] == NULL) {
+		/* On failure the map keeps its filemarks */
+		map = realloc(filemarks[partition], new_size * sizeof(*map));
+		if (map == NULL) {
 			MHVTL_ERR("filemark map realloc failed, %s",
 					  strerror(errno));
 			return -1;
 		}
-		filemark_alloc[c_pos->partition_id] = new_size;
+		filemarks[partition]	  = map;
+		filemark_alloc[partition] = new_size;
 	}
 	return 0;
 }
@@ -473,7 +475,7 @@ static int add_filemark_locked(uint32_t blk_number) {
 	   not, realloc now.
 	*/
 
-	if (check_filemarks_alloc(meta[c_pos->partition_id].filemark_count + 1))
+	if (check_filemarks_alloc(c_pos->partition_id, meta[c_pos->partition_id].filemark_count + 1))
 		return -1;
 
 	filemarks[c_pos->partition_id][meta[c_pos->partition_id].filemark_count++] = blk_number;
@@ -1413,15 +1415,12 @@ int create_tape(const char *pcl, uint8_t *sam_stat) {
 	cart_select_backend(currentPCL);
 
 	rc = cart_be->open_cartridge(currentPCL, 1);
-	if (rc == CART_OPEN_EXISTS)
-		return 0;
-	if (rc) {
-		/* Match the original create_tape: release currentPCL on failure
-		 * (nothing is loaded, so no later unload_tape would free it). */
-		free(currentPCL);
-		currentPCL = NULL;
-		return rc;
+	if (rc == CART_OPEN_EXISTS) {
+		rc = 0;
+		goto out;
 	}
+	if (rc)
+		goto out;
 
 	if (cart_be->save_mam(&mam) < 0) {
 		MHVTL_ERR("Failed to initialize mam/mhvtl_data files");
@@ -1429,7 +1428,43 @@ int create_tape(const char *pcl, uint8_t *sam_stat) {
 
 	cart_be->close_cartridge();
 
-	return cart_be->create_partition(0);
+	rc = cart_be->create_partition(0);
+out:
+	/* Nothing is loaded, so no unload_tape() frees the path */
+	free(currentPCL);
+	currentPCL = NULL;
+	return rc;
+}
+
+/* The filemark map is rewritten in place: after a crash or a failed flush it
+   can disagree with the index. Rebuild it from the index then. */
+static int rebuild_filemark_map(const char *pcl, uint8_t partition_number) {
+	struct raw_header hdr[128];
+	uint32_t		  eod	= eod_blk_number[partition_number];
+	uint32_t		  count = 0;
+
+	for (uint32_t blk = 0; blk < eod;) {
+		uint32_t n	   = eod - blk < ARRAY_SIZE(hdr) ? eod - blk : ARRAY_SIZE(hdr);
+		ssize_t	 nread = cart_be->pread(CART_STREAM_INDX, partition_number, hdr,
+										n * sizeof(*hdr), (off_t)blk * sizeof(*hdr));
+
+		if (nread != (ssize_t)(n * sizeof(*hdr))) {
+			MHVTL_ERR("pcl %s: cannot read the index of partition %u to rebuild its filemark map",
+					  pcl, partition_number);
+			return -1;
+		}
+		for (uint32_t i = 0; i < n; i++, blk++) {
+			if (hdr[i].hdr.blk_type != B_FILEMARK)
+				continue;
+			if (check_filemarks_alloc(partition_number, count + 1))
+				return -1;
+			filemarks[partition_number][count++] = blk;
+		}
+	}
+	meta[partition_number].filemark_count = count;
+	MHVTL_LOG("pcl %s: filemark map of partition %u rebuilt from the index, %u filemarks",
+			  pcl, partition_number, count);
+	return 0;
 }
 
 int load_partition(const char *pcl, uint8_t *sam_stat, uint8_t error_check, uint8_t partition_number) {
@@ -1437,6 +1472,7 @@ int load_partition(const char *pcl, uint8_t *sam_stat, uint8_t error_check, uint
 	char		 pcl_data[1024];
 	struct stat	 data_stat;
 	off_t		 data_size, indx_size, meta_size;
+	int			 rebuild_map = 0;
 
 	uint64_t exp_size;
 	size_t	 io_size;
@@ -1463,8 +1499,10 @@ int load_partition(const char *pcl, uint8_t *sam_stat, uint8_t error_check, uint
 
 	/* Open the partition's streams and obtain their logical lengths. */
 
-	if (cart_be->open_partition(partition_number) == 3)
+	if (cart_be->open_partition(partition_number) == 3) {
+		rc = 3;
 		goto cleanup;
+	}
 	data_size = cart_be->used_size(CART_STREAM_DATA, partition_number);
 	indx_size = cart_be->used_size(CART_STREAM_INDX, partition_number);
 	meta_size = cart_be->used_size(CART_STREAM_META, partition_number);
@@ -1512,16 +1550,15 @@ int load_partition(const char *pcl, uint8_t *sam_stat, uint8_t error_check, uint
 				  "pcl %s meta stream is not the correct length, "
 				  "expected %" PRId64 ", actual %" PRId64,
 				  pcl, exp_size, (int64_t)meta_size);
-		if (error_check) {
-			rc = 2;
-			goto cleanup;
-		}
+		/* Rebuilt from the index below, once its length is known */
+		rebuild_map							  = 1;
+		meta[partition_number].filemark_count = 0;
 	}
 
 	/* See if we have allocated enough space for the actual number of
 	   filemarks on the tape.  If not, realloc now.
 	*/
-	if (check_filemarks_alloc(meta[partition_number].filemark_count)) {
+	if (check_filemarks_alloc(partition_number, meta[partition_number].filemark_count)) {
 		if (error_check) {
 			rc = 3;
 			goto cleanup;
@@ -1567,15 +1604,14 @@ int load_partition(const char *pcl, uint8_t *sam_stat, uint8_t error_check, uint
 	/* Make sure that the filemark map is consistent with the size of the
 	   indx file.
 	*/
-	if (meta[partition_number].filemark_count && eod_blk_number[partition_number] &&
+	if (meta[partition_number].filemark_count &&
 		filemarks[partition_number][meta[partition_number].filemark_count - 1] >= eod_blk_number[partition_number]) {
 		MHVTL_ERR("pcl %s indx file has improper length as compared "
 				  "to the meta file, indicating possible file corruption",
 				  pcl);
 		MHVTL_ERR("Filemark count: %u eod_blk_number: %u",
 				  meta[partition_number].filemark_count, eod_blk_number[partition_number]);
-		rc = 2;
-		goto cleanup;
+		rebuild_map = 1;
 	}
 
 	/* Read in the last raw_header struct from the indx file and use that
@@ -1593,6 +1629,18 @@ int load_partition(const char *pcl, uint8_t *sam_stat, uint8_t error_check, uint
 		}
 		eod_data_offset[partition_number] = raw_pos.data_offset +
 											raw_pos.hdr.disk_blk_size;
+	}
+
+	/* The index gets the filemarks before the map does: after a crash it can
+	   end in filemarks that the map does not list */
+	if (eod_blk_number[partition_number] && raw_pos.hdr.blk_type == B_FILEMARK &&
+		(!meta[partition_number].filemark_count ||
+		 filemarks[partition_number][meta[partition_number].filemark_count - 1] !=
+			 eod_blk_number[partition_number] - 1))
+		rebuild_map = 1;
+	if (rebuild_map && rebuild_filemark_map(pcl, partition_number)) {
+		rc = 2;
+		goto cleanup;
 	}
 
 	if (mam.MediumType == MEDIA_TYPE_NULL) {
@@ -1619,6 +1667,17 @@ int load_partition(const char *pcl, uint8_t *sam_stat, uint8_t error_check, uint
 cleanup:
 	cart_be->close_partition(partition_number);
 	return rc;
+}
+
+/* Forget the filemark maps and the end of data of every partition */
+static void forget_partitions(void) {
+	for (int j = 0; j < MAX_PARTITIONS; ++j) {
+		free(filemarks[j]);
+		filemarks[j] = NULL;
+	}
+	memset(filemark_alloc, 0, sizeof(filemark_alloc));
+	memset(eod_blk_number, 0, sizeof(eod_blk_number));
+	memset(eod_data_offset, 0, sizeof(eod_data_offset));
 }
 
 /*
@@ -1668,15 +1727,13 @@ int load_tape(const char *pcl, uint8_t *sam_stat) {
 	/* Open the cartridge container and load + sanity-check its MAM. */
 	rc = cart_be->open_cartridge(currentPCL, 0);
 	if (rc == 3)
-		return 3;
+		goto out;
 
 	/* A format newer than this release is refused whatever error_check
 	 * says: its blocks may mean something else here */
 	rc = cart_be->load_mam(&mam, sam_stat);
-	if (rc == 2 && (error_check || mam.tape_fmt_version > TAPE_FMT_VERSION_GCM)) {
-		cart_be->close_cartridge();
-		return 2;
-	}
+	if (rc == 2 && (error_check || mam.tape_fmt_version > TAPE_FMT_VERSION_GCM))
+		goto close;
 
 	/* Load all partitions. The per-partition state is MAX_PARTITIONS deep,
 	 * so stop there however many partitions the cartridge holds.
@@ -1684,7 +1741,10 @@ int load_tape(const char *pcl, uint8_t *sam_stat) {
 	mam.num_partitions = cart_be->num_partitions();
 	for (int p = 0; p < mam.num_partitions; p++) {
 		c_pos->partition_id = p;
-		load_partition(pcl, sam_stat, error_check, p);
+		rc					= load_partition(pcl, sam_stat, error_check, p);
+		/* A write to a partition that did not load would overwrite it */
+		if (rc)
+			goto close;
 	}
 
 	change_partition(0);
@@ -1695,10 +1755,20 @@ int load_tape(const char *pcl, uint8_t *sam_stat) {
 	/* Now initialize raw_pos by reading in the first header, if any. */
 	if (read_header(0, sam_stat)) {
 		cart_be->close_partition(c_pos->partition_id);
-		return 3;
+		rc = 3;
+		goto close;
 	}
 
 	return 0;
+
+close:
+	cart_be->close_cartridge();
+	forget_partitions();
+out:
+	/* Nothing is loaded, so no unload_tape() frees the path */
+	free(currentPCL);
+	currentPCL = NULL;
+	return rc;
 }
 
 void zero_filemark_count(void) {
@@ -2138,20 +2208,14 @@ void unload_tape(uint8_t *sam_stat) {
 		if (!flush_failed)
 			rewrite_meta_file();
 		cart_be->close_partition(j);
-		if (filemarks[j]) {
-			free(filemarks[j]);
-			filemarks[j] = NULL;
-		}
 	}
-
-	memset(filemark_alloc, 0, sizeof(filemark_alloc));
-	memset(eod_blk_number, 0, sizeof(eod_blk_number));
-	memset(eod_data_offset, 0, sizeof(eod_data_offset));
+	forget_partitions();
 
 	cart_be->close_cartridge();
 	flush_failed = 0;
 
 	free(currentPCL);
+	currentPCL = NULL;
 }
 
 uint32_t read_tape_block(uint8_t *buf, uint32_t buf_size, uint8_t *sam_stat) {

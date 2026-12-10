@@ -623,6 +623,195 @@ static void test_failed_meta_write_of_an_overwrite(void)
 	drop_tape(&ss);
 }
 
+/* Path of a stream file of partition 0 */
+static void cart_file(const char *name, char *path, size_t len)
+{
+	snprintf(path, len, "%s/" PCL "/%s.0", dir, name);
+}
+
+/* The tape of new_tape_with_two_files(), loaded again: both filemarks, EOD
+ * after block 3, and a write at EOD leaves block 1 intact */
+static void expect_two_files_and_eod(uint8_t *ss)
+{
+	rewind_tape(ss);
+	TEST_CHECK(position_filemarks_forw(2, ss) == 0 && current_tape_block() == 4);
+	position_to_eod(ss);
+	TEST_CHECK(current_tape_block() == 5);
+	TEST_CHECK(write_blk(4, ss) == 0);
+	rewind_tape(ss);
+	expect_read(1, ss);
+}
+
+/* A filemark map shorter than its header says is rebuilt from the index */
+static void test_short_filemark_map_is_rebuilt(void)
+{
+	uint8_t ss = SAM_STAT_GOOD;
+	char	path[PATH_MAX + 32];
+	int	fd, rc;
+
+	new_tape_with_two_files(&ss);
+	unload_tape(&ss);
+
+	cart_file("meta", path, sizeof(path));
+	fd = open(path, O_RDWR);
+	TEST_CHECK(fd >= 0);
+	TEST_CHECK(ftruncate(fd, 512 + 4) == 0);
+	close(fd);
+
+	ss = SAM_STAT_GOOD;
+	rc = load_tape(PCL, &ss);
+	TEST_CHECK(rc == 0);
+	expect_two_files_and_eod(&ss);
+
+	drop_tape(&ss);
+}
+
+/* A filemark map that points past EOD is rebuilt from the index */
+static void test_filemark_map_past_eod_is_rebuilt(void)
+{
+	uint8_t ss = SAM_STAT_GOOD;
+	uint32_t count = 3, entry = 99;
+	char	path[PATH_MAX + 32];
+	int	fd, rc;
+
+	new_tape_with_two_files(&ss);
+	unload_tape(&ss);
+
+	cart_file("meta", path, sizeof(path));
+	fd = open(path, O_RDWR);
+	TEST_CHECK(fd >= 0);
+	/* three filemarks, the third at block 99 */
+	TEST_CHECK(pwrite(fd, &count, 4, 0) == 4);
+	TEST_CHECK(pwrite(fd, &entry, 4, 512 + 8) == 4);
+	TEST_CHECK(ftruncate(fd, 524) == 0);
+	close(fd);
+
+	ss = SAM_STAT_GOOD;
+	rc = load_tape(PCL, &ss);
+	TEST_CHECK(rc == 0);
+	rewind_tape(&ss);
+	TEST_CHECK(position_filemarks_forw(3, &ss) != 0);
+	expect_two_files_and_eod(&ss);
+
+	drop_tape(&ss);
+}
+
+/* An index that ends in a filemark the map does not list is rebuilt */
+static void test_trailing_filemark_missing_from_the_map(void)
+{
+	uint8_t	 ss = SAM_STAT_GOOD;
+	uint32_t count = 1;
+	char	 path[PATH_MAX + 32];
+	int	 fd;
+
+	new_tape(&ss);
+	TEST_CHECK(write_blk(1, &ss) == 0);
+	TEST_CHECK(write_filemarks(1, &ss) == 0);
+	TEST_CHECK(write_blk(2, &ss) == 0);
+	TEST_CHECK(write_filemarks(1, &ss) == 0);
+	unload_tape(&ss);
+
+	/* the map as before the second WRITE FILEMARKS */
+	cart_file("meta", path, sizeof(path));
+	fd = open(path, O_RDWR);
+	TEST_CHECK(fd >= 0);
+	TEST_CHECK(pwrite(fd, &count, 4, 0) == 4);
+	TEST_CHECK(ftruncate(fd, 512 + 4) == 0);
+	close(fd);
+
+	ss = SAM_STAT_GOOD;
+	TEST_ASSERT(load_tape(PCL, &ss) == 0);
+	rewind_tape(&ss);
+	TEST_CHECK(position_filemarks_forw(2, &ss) == 0 && current_tape_block() == 4);
+	position_to_eod(&ss);
+	TEST_CHECK(current_tape_block() == 4);
+
+	drop_tape(&ss);
+}
+
+/* The rebuild reads the index in batches: a filemark after the first one */
+static void test_rebuild_across_index_batches(void)
+{
+	uint8_t ss = SAM_STAT_GOOD;
+	char	path[PATH_MAX + 32];
+	int	fd, i;
+
+	new_tape(&ss);
+	for (i = 0; i < 130; i++)
+		TEST_CHECK(write_blk(i, &ss) == 0);
+	TEST_CHECK(write_filemarks(1, &ss) == 0);
+	TEST_CHECK(write_blk(1, &ss) == 0);
+	unload_tape(&ss);
+
+	/* a map shorter than its header says */
+	cart_file("meta", path, sizeof(path));
+	fd = open(path, O_RDWR);
+	TEST_CHECK(fd >= 0);
+	TEST_CHECK(ftruncate(fd, 512) == 0);
+	close(fd);
+
+	ss = SAM_STAT_GOOD;
+	TEST_ASSERT(load_tape(PCL, &ss) == 0);
+	rewind_tape(&ss);
+	TEST_CHECK(position_filemarks_forw(1, &ss) == 0 && current_tape_block() == 131);
+
+	drop_tape(&ss);
+}
+
+/* A partition that does not load fails the load: a damaged index, a file
+ * that cannot be opened */
+static void test_load_fails_on_a_bad_partition(void)
+{
+	uint8_t ss = SAM_STAT_GOOD;
+	char	path[PATH_MAX + 32], saved[PATH_MAX + 40];
+	struct stat st;
+	int	fd, rc;
+	off_t	sz;
+
+	new_tape(&ss);
+	unload_tape(&ss);
+
+	cart_file("indx", path, sizeof(path));
+	TEST_CHECK(stat(path, &st) == 0);
+	sz = st.st_size;
+
+	fd = open(path, O_WRONLY);
+	TEST_CHECK(fd >= 0);
+	TEST_CHECK(ftruncate(fd, sz + 100) == 0);
+	close(fd);
+
+	ss = SAM_STAT_GOOD;
+	rc = load_tape(PCL, &ss);
+	TEST_CHECK(rc == 2);
+
+	fd = open(path, O_RDWR);
+	TEST_CHECK(fd >= 0);
+	TEST_CHECK(ftruncate(fd, sz) == 0);
+	close(fd);
+
+	ss = SAM_STAT_GOOD;
+	rc = load_tape(PCL, &ss);
+	TEST_CHECK(rc == 0);
+	unload_tape(&ss);
+
+	/* A partition file that cannot be opened, also by root: a directory */
+	cart_file("data", path, sizeof(path));
+	snprintf(saved, sizeof(saved), "%s.saved", path);
+	TEST_CHECK(rename(path, saved) == 0);
+	TEST_CHECK(mkdir(path, 0700) == 0);
+	ss = SAM_STAT_GOOD;
+	rc = load_tape(PCL, &ss);
+	TEST_CHECK(rmdir(path) == 0);
+	TEST_CHECK(rename(saved, path) == 0);
+	TEST_CHECK(rc == 3);
+	if (rc == 0)
+		unload_tape(&ss);
+
+	ss = SAM_STAT_GOOD;
+	TEST_ASSERT(load_tape(PCL, &ss) == 0);
+	drop_tape(&ss);
+}
+
 TEST_LIST = {
 	{"failed_index_write_keeps_prior_entries", test_failed_index_write_keeps_prior_entries},
 	{"failed_index_write_on_first_block", test_failed_index_write_on_first_block},
@@ -636,4 +825,9 @@ TEST_LIST = {
 	{"failed_sync_file_range_stops_writes", test_failed_sync_file_range_stops_writes},
 	{"writeback_without_sync_file_range", test_writeback_without_sync_file_range},
 	{"failed_meta_write_of_an_overwrite", test_failed_meta_write_of_an_overwrite},
+	{"short_filemark_map_is_rebuilt", test_short_filemark_map_is_rebuilt},
+	{"filemark_map_past_eod_is_rebuilt", test_filemark_map_past_eod_is_rebuilt},
+	{"trailing_filemark_missing_from_the_map", test_trailing_filemark_missing_from_the_map},
+	{"rebuild_across_index_batches", test_rebuild_across_index_batches},
+	{"load_fails_on_a_bad_partition", test_load_fails_on_a_bad_partition},
 	{NULL, NULL}};
