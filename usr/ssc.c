@@ -683,6 +683,7 @@ static int removal_prevented(struct priv_lu_ssc *lu_priv, uint8_t cdb4) {
 
 uint8_t ssc_format_medium(struct scsi_cmd *cmd) {
 	declare_ssc_vars;
+	int rc;
 
 	MHVTL_DBG(1, "FORMAT MEDIUM (%ld) **", (long)dbuf_p->serialNo);
 
@@ -711,19 +712,20 @@ uint8_t ssc_format_medium(struct scsi_cmd *cmd) {
 	switch (cmd->scb[2] & 0x0F) /* Format */
 	{
 	case 0x00:
-		mam.num_partitions = 1;
-		format_tape(sam_stat);
+		rc = format_tape(1, sam_stat);
 		break;
 	case 0x01: /* TODO : take MODE_MEDIUM_PARTITION into account */
-		format_tape(sam_stat);
+		rc = format_tape(mam.num_partitions, sam_stat);
 		break;
 	case 0x02: /* TODO : do 0x00 then 0x01 */
-		format_tape(sam_stat);
+		rc = format_tape(mam.num_partitions, sam_stat);
 		break;
 	default:
 		sam_illegal_request(E_INVALID_FIELD_IN_CDB, NULL, sam_stat);
 		return SAM_STAT_CHECK_CONDITION;
 	}
+	if (rc)
+		return SAM_STAT_CHECK_CONDITION;
 
 	/* Formatting is the only thing which changes the geometry, so record it on
 	 * the medium now: the partition layout has to be readable by whichever
@@ -2344,8 +2346,8 @@ uint8_t ssc_set_capacity(struct scsi_cmd *cmd) {
 		return SAM_STAT_CHECK_CONDITION;
 	}
 
-	mam.num_partitions = 1;
-	format_tape(sam_stat);
+	if (format_tape(1, sam_stat))
+		return SAM_STAT_CHECK_CONDITION;
 
 	return SAM_STAT_GOOD;
 }

@@ -297,6 +297,27 @@ static int tape_loaded(uint8_t *sam_stat) {
 	return 0;
 }
 
+/* A flush failed: blocks reported as written may be lost. Set until unload. */
+static int flush_failed;
+
+static void flush_failure(const char *stream) {
+	MHVTL_ERR("Error flushing the %s stream of partition %u: %s. "
+			  "No more writes until the cartridge is unloaded",
+			  stream, c_pos->partition_id, strerror(errno));
+	flush_failed = 1;
+}
+
+/* As tape_loaded(), and no flush has failed since the cartridge was loaded */
+static int tape_takes_writes(uint8_t *sam_stat) {
+	if (!tape_loaded(sam_stat))
+		return 0;
+	if (flush_failed) {
+		sam_medium_error(E_WRITE_ERROR, sam_stat);
+		return 0;
+	}
+	return 1;
+}
+
 /* Rewrite the meta_header structure and the filemark map. */
 static int rewrite_meta_file(void) {
 	ssize_t io_size, nwrite;
@@ -391,7 +412,11 @@ static int check_for_overwrite(uint8_t *sam_stat) {
 			MHVTL_DBG(2, "Setting filemark_count from %d to %d",
 					  meta[c_pos->partition_id].filemark_count, i);
 			meta[c_pos->partition_id].filemark_count = i;
-			return rewrite_meta_file();
+			if (rewrite_meta_file()) {
+				sam_medium_error(E_WRITE_ERROR, sam_stat);
+				return -1;
+			}
+			return 0;
 		}
 	}
 
@@ -961,12 +986,12 @@ int write_mam(int mam_fd, int mhvtl_fd) {
  * Returns 0 if nothing written or -1 on error
  */
 int rewriteMAM(uint8_t *sam_stat) {
-	if (!tape_loaded(sam_stat))
+	if (!tape_takes_writes(sam_stat))
 		return -1;
 
 	/* Rewrite MAM data */
 	if (cart_be->save_mam(&mam) < 0) {
-		sam_medium_error(E_MEDIUM_FMT_CORRUPT, sam_stat);
+		sam_medium_error(E_WRITE_ERROR, sam_stat);
 		return -1;
 	};
 
@@ -1667,7 +1692,7 @@ void zero_filemark_count(void) {
 }
 
 int format_partition(uint8_t *sam_stat) {
-	if (!tape_loaded(sam_stat))
+	if (!tape_takes_writes(sam_stat))
 		return -1;
 
 	if (check_for_overwrite(sam_stat))
@@ -1682,8 +1707,12 @@ int format_partition(uint8_t *sam_stat) {
 	return mkEODHeader(c_pos->blk_number, raw_pos.data_offset);
 }
 
-int format_tape(uint8_t *sam_stat) {
+int format_tape(uint8_t partitions, uint8_t *sam_stat) {
 	int n = cart_be->num_partitions();
+
+	if (!tape_takes_writes(sam_stat))
+		return -1;
+	mam.num_partitions = partitions;
 
 	/* Erase all existing partitions */
 	for (int partition_number = 0; partition_number < n; partition_number++) {
@@ -1728,6 +1757,23 @@ static void rollback_filemarks(uint32_t blk_number, uint32_t filemark_count,
 	mkEODHeader(blk_number, data_offset);
 }
 
+/* Flush all streams of the current partition. A failure stops writes. */
+static int sync_current_partition(void) {
+	static const char *const name[] = {
+		[CART_STREAM_DATA] = "data",
+		[CART_STREAM_INDX] = "index",
+		[CART_STREAM_META] = "meta",
+	};
+
+	for (unsigned int s = 0; s < ARRAY_SIZE(name); s++) {
+		if (cart_be->sync(s, c_pos->partition_id)) {
+			flush_failure(name[s]);
+			return -1;
+		}
+	}
+	return 0;
+}
+
 /*
  * Returns:
  * == 0, success
@@ -1740,7 +1786,7 @@ int write_filemarks(uint32_t count, uint8_t *sam_stat) {
 	uint64_t data_offset;
 	ssize_t	 nwrite;
 
-	if (!tape_loaded(sam_stat))
+	if (!tape_takes_writes(sam_stat))
 		return -1;
 
 	/* Applications assume that writing a filemark (even writing zero
@@ -1752,19 +1798,8 @@ int write_filemarks(uint32_t count, uint8_t *sam_stat) {
 
 	if (count == 0) {
 		MHVTL_DBG(2, "Flushing data - 0 filemarks written");
-		if (cart_be->sync(CART_STREAM_DATA, c_pos->partition_id)) {
+		if (sync_current_partition()) {
 			sam_medium_error(E_WRITE_ERROR, sam_stat);
-			MHVTL_ERR("Sync CART_STREAM_DATA failed: %s", strerror(errno));
-			return -1;
-		}
-		if (cart_be->sync(CART_STREAM_INDX, c_pos->partition_id)) {
-			sam_medium_error(E_WRITE_ERROR, sam_stat);
-			MHVTL_ERR("Sync CART_STREAM_INDX failed: %s", strerror(errno));
-			return -1;
-		}
-		if (cart_be->sync(CART_STREAM_META, c_pos->partition_id)) {
-			sam_medium_error(E_WRITE_ERROR, sam_stat);
-			MHVTL_ERR("Sync CART_STREAM_META failed: %s", strerror(errno));
 			return -1;
 		}
 
@@ -1826,19 +1861,8 @@ int write_filemarks(uint32_t count, uint8_t *sam_stat) {
 
 	/* Provide the force-flush guarantee. */
 
-	if (cart_be->sync(CART_STREAM_DATA, c_pos->partition_id)) {
-		sam_medium_error(E_WRITE_ERROR, sam_stat);
-		MHVTL_ERR("Sync CART_STREAM_DATA failed: %s", strerror(errno));
-		return -1;
-	}
-	if (cart_be->sync(CART_STREAM_INDX, c_pos->partition_id)) {
-		sam_medium_error(E_WRITE_ERROR, sam_stat);
-		MHVTL_ERR("Sync CART_STREAM_INDX failed: %s", strerror(errno));
-		return -1;
-	}
-	if (cart_be->sync(CART_STREAM_META, c_pos->partition_id)) {
-		sam_medium_error(E_WRITE_ERROR, sam_stat);
-		MHVTL_ERR("Sync CART_STREAM_META failed: %s", strerror(errno));
+	if (sync_current_partition()) {
+		rollback_filemarks(start_blk, start_fm_count, data_offset, sam_stat);
 		return -1;
 	}
 
@@ -1894,7 +1918,7 @@ int write_tape_block(const uint8_t *buffer, uint32_t blk_size,
 	/* Medium format limits to unsigned 32bit blks */
 	max_blk_number = 0xfffffff0;
 
-	if (!tape_loaded(sam_stat))
+	if (!tape_takes_writes(sam_stat))
 		return -1;
 
 	if (check_for_overwrite(sam_stat))
@@ -2064,7 +2088,9 @@ void unload_tape(uint8_t *sam_stat) {
 	for (int j = 0; j < mam.num_partitions; ++j) {
 		MHVTL_DBG(3, "Unloading tape : partition %d", j);
 		change_partition(j);
-		rewrite_meta_file();
+		/* After a failed flush nothing more is written */
+		if (!flush_failed)
+			rewrite_meta_file();
 		cart_be->close_partition(j);
 		if (filemarks[j]) {
 			free(filemarks[j]);
@@ -2077,6 +2103,7 @@ void unload_tape(uint8_t *sam_stat) {
 	memset(eod_data_offset, 0, sizeof(eod_data_offset));
 
 	cart_be->close_cartridge();
+	flush_failed = 0;
 
 	free(currentPCL);
 }

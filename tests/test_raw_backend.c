@@ -9,7 +9,8 @@
  * Checks: superblock validates on open; DATA/INDX/META writes read back
  * byte-identical; a pwrite past a region cap returns ENOSPC; truncate records a
  * logical used length in the superblock without resizing; sync bumps the
- * generation and keeps both superblocks CRC-valid.
+ * generation and keeps both superblocks CRC-valid; after a failed flush the
+ * cartridge stays at its last commit until it is closed.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -18,6 +19,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <unistd.h>
+#include <sys/syscall.h>
 
 #include "vtllib.h"		/* MAX_PARTITIONS, struct MAM, init_mam, mam */
 #include "vtlcart.h"		/* TAPE_FMT_VERSION */
@@ -35,6 +37,19 @@ static int fails;
 	if (cond) { printf("  ok   : %s\n", msg); } \
 	else { printf("  FAIL : %s (errno=%s)\n", msg, strerror(errno)); fails++; } \
 } while (0)
+
+/* Replaces fdatasync(), also for libvtlscsi: fails once when armed. */
+static int fail_fdatasync;
+
+int fdatasync(int fd)
+{
+	if (fail_fdatasync) {
+		fail_fdatasync = 0;
+		errno = EIO;
+		return -1;
+	}
+	return (int)syscall(SYS_fdatasync, fd);
+}
 
 /* Read + validate a superblock copy straight off the device. */
 static int read_sb(const char *dev, uint64_t off, struct mhvtl_raw_superblock *sb)
@@ -113,6 +128,19 @@ int main(int argc, char **argv)
 	CHECK(read_sb(dev, MVTL_SB_MIRROR_OFF, &sbm) == 0 &&
 	      sbm.generation_id == sb1.generation_id,
 	      "mirror superblock matches primary generation");
+
+	/* One commit covers the syncs of all streams. */
+	CHECK(cart_backend_raw.sync(CART_STREAM_INDX, 0) == 0 &&
+	      read_sb(dev, MVTL_SB_PRIMARY_OFF, &sbm) == 0 &&
+	      sbm.generation_id == sb1.generation_id,
+	      "a sync without writes since the last commit commits nothing");
+	CHECK(cart_backend_raw.pwrite(CART_STREAM_DATA, 0, wr, 16, 0) == 16 &&
+	      cart_backend_raw.sync(CART_STREAM_DATA, 0) == 0 &&
+	      cart_backend_raw.sync(CART_STREAM_INDX, 0) == 0 &&
+	      cart_backend_raw.sync(CART_STREAM_META, 0) == 0 &&
+	      read_sb(dev, MVTL_SB_PRIMARY_OFF, &sbm) == 0 &&
+	      sbm.generation_id == sb1.generation_id + 1,
+	      "the syncs of all streams commit once");
 
 	/* 7. num_partitions reflects the formatted layout. */
 	CHECK(cart_backend_raw.num_partitions() == (int)sb0.num_partitions,
@@ -211,6 +239,53 @@ int main(int argc, char **argv)
 		CHECK(memcmp(pr.cartridge_uuid, sb0.cartridge_uuid,
 			     sizeof(pr.cartridge_uuid)) == 0,
 		      "raw_probe cartridge_uuid matches superblock");
+	}
+
+	/* 10. after a failed flush nothing is committed until the cartridge is
+	 *     closed, and only the meta stream is still written. */
+	{
+		struct mhvtl_raw_superblock sb2;
+		struct MAM mam2;
+		uint8_t ss = 0;
+
+		CHECK(cart_backend_raw.sync(CART_STREAM_DATA, 0) == 0 &&
+		      read_sb(dev, MVTL_SB_PRIMARY_OFF, &sb1) == 0,
+		      "sync before the failed flush");
+		fail_fdatasync = 1;
+		CHECK(cart_backend_raw.pwrite(CART_STREAM_DATA, 0, wr, 16, 0) == 16 &&
+		      cart_backend_raw.sync(CART_STREAM_DATA, 0) < 0 &&
+		      !fail_fdatasync, "sync fails when fdatasync fails");
+		errno = 0;
+		CHECK(cart_backend_raw.sync(CART_STREAM_DATA, 0) < 0 &&
+		      errno == EIO, "next sync -> EIO");
+		errno = 0;
+		CHECK(cart_backend_raw.truncate(CART_STREAM_DATA, 0, 100) < 0 &&
+		      errno == EIO, "truncate -> EIO");
+		errno = 0;
+		CHECK(cart_backend_raw.pwrite(CART_STREAM_DATA, 0, wr, 1, 0) < 0 &&
+		      errno == EIO, "pwrite -> EIO");
+		CHECK(cart_backend_raw.pwrite(CART_STREAM_META, 0, wr, 16, 0) == 16,
+		      "the meta stream is still written");
+		mam.MediumType = MEDIA_TYPE_WORM;
+		init_mam(&mam2);
+		errno = 0;
+		CHECK(cart_backend_raw.save_mam(&mam) < 0 && errno == EIO &&
+		      cart_backend_raw.load_mam(&mam2, &ss) == 0 &&
+		      mam2.MediumType == MEDIA_TYPE_DATA,
+		      "save_mam -> EIO, MAM kept");
+		CHECK(cart_backend_raw.create_partition(0) != 0 &&
+		      cart_backend_raw.pread(CART_STREAM_META, 0, rd, 16, 0) == 16 &&
+		      memcmp(rd, wr, 16) == 0,
+		      "create_partition refused, meta header kept");
+
+		raw_close();
+		CHECK(read_sb(dev, MVTL_SB_PRIMARY_OFF, &sb2) == 0 &&
+		      sb2.generation_id == sb1.generation_id &&
+		      sb2.part[0].data_used == sb1.part[0].data_used,
+		      "superblock unchanged since the last commit");
+		CHECK(raw_open(dev) == 0 &&
+		      cart_backend_raw.sync(CART_STREAM_DATA, 0) == 0,
+		      "the cartridge commits again after close and open");
 	}
 
 	raw_close();
