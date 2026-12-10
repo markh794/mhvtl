@@ -203,7 +203,7 @@ int main(int argc, char *argv[]) {
 			if (sscanf(b, "Library: %d CHANNEL:", &indx) == 1) {
 				find_media_home_directory(NULL, indx);
 				rc = load_tape(pcl, &sam_stat);
-				if (!rc)
+				if (rc != 3) /* found: loaded, or does not load */
 					break;
 			}
 		}
