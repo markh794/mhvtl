@@ -14,6 +14,8 @@
  *     reconstructs position from the partition table's *_used (no data.N / fstat),
  *   - a data block round-trips, a larger read returns the record length (the
  *     short-read semantic), and the data survives an unload + reload.
+ *   - a WRITE FILEMARKS whose flush fails leaves the cartridge consistent
+ *     after a reload.
  *
  * Must run as root (the harness formats the device; this opens it O_RDWR).
  */
@@ -25,6 +27,8 @@
 #include <string.h>
 #include <stdint.h>
 #include <unistd.h>
+#include <errno.h>
+#include <sys/syscall.h>
 
 #include "mhvtl_scsi.h"		/* SAM_STAT_GOOD */
 #include "vtllib.h"		/* home_directory, mam, struct MAM */
@@ -41,7 +45,105 @@ static int fails;
 	else { printf("  FAIL : %s\n", msg); fails++; } \
 } while (0)
 
+/* CHECK with a printf-style description */
+#define CHECKF(cond, ...) do { \
+	char checkf_msg_[96]; \
+	snprintf(checkf_msg_, sizeof(checkf_msg_), __VA_ARGS__); \
+	CHECK(cond, checkf_msg_); \
+} while (0)
+
 #define BLK 4096
+
+/* fdatasync() of the library: fails the n-th call after it is armed */
+static int fdatasync_fail_at;	/* call to fail, counted from 1; 0 = off */
+
+int fdatasync(int fd)
+{
+	if (fdatasync_fail_at && --fdatasync_fail_at == 0) {
+		errno = EIO;
+		return -1;
+	}
+	return (int)syscall(SYS_fdatasync, fd);
+}
+
+/* WRITE FILEMARKS whose flush fails at fdatasync() call 'call', then a reload */
+static void failed_flush(const char *barcode, int call, uint32_t eod,
+			 const uint8_t *a, const uint8_t *b, const uint8_t *c)
+{
+	uint8_t ss = SAM_STAT_GOOD;
+	uint8_t rbuf[BLK];
+	int rc;
+
+	rc = load_tape(barcode, &ss);
+	CHECKF(rc == 0, "load: call %d", call);
+
+	rewind_tape(&ss);
+	rc = write_tape_block(a, BLK, 0, NULL, 0, 0, 0, &ss);
+	CHECKF(rc == 0, "first block written: call %d", call);
+	rc = write_filemarks(1, &ss);
+	CHECKF(rc == 0, "first filemark written: call %d", call);
+	rc = write_tape_block(b, BLK, 0, NULL, 0, 0, 0, &ss);
+	CHECKF(rc == 0, "block, filemark, block written: call %d", call);
+
+	fdatasync_fail_at = call;
+	ss = SAM_STAT_GOOD;
+	rc = write_filemarks(1, &ss);
+	fdatasync_fail_at = 0;
+	CHECKF(rc != 0 && ss == SAM_STAT_CHECK_CONDITION &&
+	       (sense[2] & 0x0f) == MEDIUM_ERROR &&
+	       sense[12] == 0x0c && sense[13] == 0x00,
+	       "WRITE FILEMARKS fails with WRITE ERROR: call %d", call);
+
+	ss = SAM_STAT_GOOD;
+	rc = write_tape_block(b, BLK, 0, NULL, 0, 0, 0, &ss);
+	CHECKF(rc != 0 && (sense[2] & 0x0f) == MEDIUM_ERROR,
+	       "no write after the failed flush: call %d", call);
+
+	unload_tape(&ss);
+	ss = SAM_STAT_GOOD;
+	rc = load_tape(barcode, &ss);
+	CHECKF(rc == 0 && ss == SAM_STAT_GOOD,
+	       "reload after the failed flush: call %d", call);
+
+	position_to_eod(&ss);
+	CHECKF(current_tape_block() == eod,
+	       "EOD after the reload: call %d", call);
+
+	rewind_tape(&ss);
+	rc = position_filemarks_forw(1, &ss);
+	CHECKF(rc == 0 && current_tape_block() == 2,
+	       "the map lists the filemark at block 1: call %d", call);
+	rewind_tape(&ss);
+	rc = position_filemarks_forw(2, &ss);
+	CHECKF(rc != 0, "the map lists no second filemark: call %d", call);
+
+	position_to_eod(&ss);
+	ss = SAM_STAT_GOOD;
+	rc = write_tape_block(c, BLK, 0, NULL, 0, 0, 0, &ss);
+	CHECKF(rc == 0, "block written at EOD: call %d", call);
+
+	rewind_tape(&ss);
+	memset(rbuf, 0, sizeof(rbuf));
+	rc = (int)read_tape_block(rbuf, BLK, &ss);
+	CHECKF(rc == BLK && memcmp(rbuf, a, BLK) == 0,
+	       "block 0 unchanged: call %d", call);
+
+	if (eod == 3) {
+		position_to_block(2, &ss);
+		memset(rbuf, 0, sizeof(rbuf));
+		rc = (int)read_tape_block(rbuf, BLK, &ss);
+		CHECKF(rc == BLK && memcmp(rbuf, b, BLK) == 0,
+		       "the block before the filemark is kept: call %d", call);
+	}
+
+	position_to_block(eod, &ss);
+	memset(rbuf, 0, sizeof(rbuf));
+	rc = (int)read_tape_block(rbuf, BLK, &ss);
+	CHECKF(rc == BLK && memcmp(rbuf, c, BLK) == 0,
+	       "the block written at EOD reads back: call %d", call);
+
+	unload_tape(&ss);
+}
 
 int main(int argc, char **argv)
 {
@@ -55,7 +157,7 @@ int main(int argc, char **argv)
 	char home[] = "/tmp/mhvtl-rawhome-XXXXXX";
 	char link[512];
 	uint8_t ss = SAM_STAT_GOOD;
-	uint8_t wbuf[BLK], rbuf[65536];
+	uint8_t wbuf[BLK], bbuf[BLK], cbuf[BLK], rbuf[65536];
 	int rc;
 
 	printf("test_raw_load_tape on %s (barcode %s)\n", dev, barcode);
@@ -73,8 +175,11 @@ int main(int argc, char **argv)
 		return 2;
 	}
 
-	for (int i = 0; i < BLK; i++)
+	for (int i = 0; i < BLK; i++) {
 		wbuf[i] = (uint8_t)(i * 31 + 7);
+		bbuf[i] = (uint8_t)(i * 17 + 3);
+		cbuf[i] = (uint8_t)(i * 13 + 5);
+	}
 
 	/* 1. Load the raw cartridge through the real tape entry point. */
 	rc = load_tape(barcode, &ss);
@@ -135,6 +240,15 @@ int main(int argc, char **argv)
 	CHECK(rc == BLK && memcmp(wbuf, rbuf, BLK) == 0,
 	      "data persists across unload/reload");
 	unload_tape(&ss);
+
+	/* 5. A WRITE FILEMARKS whose flush fails keeps none of its filemarks,
+	 *    and the cartridge reloads at a state its index and filemark map
+	 *    agree on. Call 1 fails before the commit: the block before the
+	 *    filemark is lost too. Calls 2 and 3 fail after a superblock copy
+	 *    is written: the block was flushed and is kept. */
+	failed_flush(barcode, 1, 2, wbuf, bbuf, cbuf);
+	failed_flush(barcode, 2, 3, wbuf, bbuf, cbuf);
+	failed_flush(barcode, 3, 3, wbuf, bbuf, cbuf);
 
 	unlink(link);
 	rmdir(home);

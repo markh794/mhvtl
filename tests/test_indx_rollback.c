@@ -7,6 +7,8 @@
  *
  * The failure is injected by wrapping the file backend's pwrite() so one
  * chosen index write fails; everything else is the real file backend.
+ * A failed flush is injected by wrapping sync().  After a failed flush the
+ * cartridge takes no more writes until it is unloaded.
  */
 #include "acutest.h"
 
@@ -35,6 +37,7 @@ static struct cart_backend real_be;
 static struct cart_backend fault_be;
 static int		   fail_indx_skip = -1;	/* index writes to pass first; -1 = off */
 static int		   fail_meta_write;	/* fail the next meta pwrite, once */
+static int		   fail_sync = -1;	/* stream whose next sync fails; -1 = off */
 static char		   dir[PATH_MAX];
 
 static ssize_t fault_pwrite(enum cart_stream s, int partition, const void *buf,
@@ -52,12 +55,23 @@ static ssize_t fault_pwrite(enum cart_stream s, int partition, const void *buf,
 	return real_be.pwrite(s, partition, buf, len, off);
 }
 
+static int fault_sync(enum cart_stream s, int partition)
+{
+	if ((int)s == fail_sync) {
+		fail_sync = -1;
+		errno = EIO;
+		return -1;
+	}
+	return real_be.sync(s, partition);
+}
+
 /* Fail the index write that comes after skip successful ones, once. */
 static void inject_indx_fault(int skip)
 {
 	real_be		= *cart_be;
 	fault_be	= real_be;
 	fault_be.pwrite = fault_pwrite;
+	fault_be.sync	= fault_sync;
 	orig_be		= cart_be;
 	cart_be		= &fault_be;
 	fail_indx_skip	= skip;
@@ -69,11 +83,18 @@ static void inject_meta_fault(void)
 	fail_meta_write = 1;
 }
 
+static void inject_sync_fault(enum cart_stream s)
+{
+	inject_indx_fault(-1);
+	fail_sync = s;
+}
+
 static void clear_indx_fault(void)
 {
 	cart_be		= orig_be;
 	fail_indx_skip	= -1;
 	fail_meta_write	= 0;
+	fail_sync	= -1;
 }
 
 static int rm_entry(const char *path, const struct stat *sb, int type, struct FTW *ftw)
@@ -281,9 +302,137 @@ static void test_failed_meta_write_rolls_back_filemarks(void)
 	drop_tape(&ss);
 }
 
+static void test_failed_sync_rolls_back_filemarks(void)
+{
+	static const enum cart_stream streams[] = {
+		CART_STREAM_DATA, CART_STREAM_INDX, CART_STREAM_META
+	};
+	uint8_t ss = SAM_STAT_GOOD;
+	off_t	unit;
+	size_t	i;
+
+	/* A tape per stream: a failed flush stops writes until unload. */
+	for (i = 0; i < sizeof(streams) / sizeof(streams[0]); i++) {
+		TEST_CASE_("stream %d", (int)streams[i]);
+		new_tape(&ss);
+		TEST_ASSERT(write_blk('a', &ss) == 0);
+		unit = indx_size();
+		TEST_ASSERT(write_filemarks(1, &ss) == 0);
+
+		/* All writes succeed; the flush of one stream fails. */
+		inject_sync_fault(streams[i]);
+		ss = SAM_STAT_GOOD;
+		TEST_CHECK(write_filemarks(2, &ss) != 0);
+		TEST_CHECK(fail_sync == -1);
+		clear_indx_fault();
+		expect_medium_error_write(&ss);
+
+		TEST_CHECK(indx_size() == 2 * unit);
+		TEST_CHECK(count_filemarks(-1) == 1);
+		TEST_CHECK(current_tape_block() == 2);
+
+		unload_tape(&ss);
+		ss = SAM_STAT_GOOD;
+		TEST_ASSERT(load_tape(PCL, &ss) == 0);
+		TEST_CHECK(count_filemarks(-1) == 1);
+		TEST_CHECK(position_to_eod(&ss) == 0);
+		TEST_CHECK(current_tape_block() == 2);
+
+		TEST_CHECK(write_filemarks(1, &ss) == 0);
+		TEST_CHECK(count_filemarks(-1) == 2);
+
+		drop_tape(&ss);
+	}
+}
+
+static void test_failed_flush_stops_writes(void)
+{
+	uint8_t ss = SAM_STAT_GOOD;
+	off_t	sz;
+
+	new_tape(&ss);
+	TEST_ASSERT(write_blk('a', &ss) == 0);
+
+	inject_sync_fault(CART_STREAM_DATA);
+	ss = SAM_STAT_GOOD;
+	TEST_CHECK(write_filemarks(0, &ss) != 0);
+	clear_indx_fault();
+	expect_medium_error_write(&ss);
+	TEST_CHECK(current_tape_block() == 1);
+
+	/* No fault injected any more: still no writes. */
+	ss = SAM_STAT_GOOD;
+	TEST_CHECK(write_filemarks(0, &ss) != 0);
+	expect_medium_error_write(&ss);
+	ss = SAM_STAT_GOOD;
+	TEST_CHECK(write_blk('b', &ss) != 0);
+	expect_medium_error_write(&ss);
+	TEST_CHECK(current_tape_block() == 1);
+	ss = SAM_STAT_GOOD;
+	TEST_CHECK(rewriteMAM(&ss) != 0);	/* nor the MAM */
+	expect_medium_error_write(&ss);
+	sz = indx_size();
+	ss = SAM_STAT_GOOD;
+	TEST_CHECK(format_partition(&ss) != 0);	/* nor ERASE */
+	expect_medium_error_write(&ss);
+	ss = SAM_STAT_GOOD;
+	TEST_CHECK(format_tape(2, &ss) != 0);	/* nor FORMAT MEDIUM */
+	expect_medium_error_write(&ss);
+	TEST_CHECK(mam.num_partitions == 1);
+	TEST_CHECK(current_tape_block() == 1 && indx_size() == sz);
+
+	/* Unload ends it, without writing the filemark map. */
+	inject_meta_fault();
+	unload_tape(&ss);
+	TEST_CHECK(fail_meta_write == 1);
+	clear_indx_fault();
+	ss = SAM_STAT_GOOD;
+	TEST_ASSERT(load_tape(PCL, &ss) == 0);
+	TEST_CHECK(position_to_eod(&ss) == 0);
+	TEST_CHECK(current_tape_block() == 1);
+	TEST_CHECK(write_blk('b', &ss) == 0);
+	TEST_CHECK(write_filemarks(1, &ss) == 0);
+
+	drop_tape(&ss);
+}
+
+/* A new tape with block 1, filemark, block 2, filemark, block 3 */
+static void new_tape_with_two_files(uint8_t *ss)
+{
+	new_tape(ss);
+	TEST_CHECK(write_blk(1, ss) == 0);
+	TEST_CHECK(write_filemarks(1, ss) == 0);
+	TEST_CHECK(write_blk(2, ss) == 0);
+	TEST_CHECK(write_filemarks(1, ss) == 0);
+	TEST_CHECK(write_blk(3, ss) == 0);
+}
+
+/* An overwrite that cannot update the filemark map fails with WRITE ERROR */
+static void test_failed_meta_write_of_an_overwrite(void)
+{
+	uint8_t ss = SAM_STAT_GOOD;
+	int	rc;
+
+	new_tape_with_two_files(&ss);
+
+	rewind_tape(&ss);
+	TEST_CHECK(position_to_block(2, &ss) == 0);
+	inject_meta_fault();
+	ss = SAM_STAT_GOOD;
+	rc = write_blk(4, &ss);
+	clear_indx_fault();
+	TEST_CHECK(rc != 0);
+	expect_medium_error_write(&ss);
+
+	drop_tape(&ss);
+}
+
 TEST_LIST = {
 	{"failed_index_write_keeps_prior_entries", test_failed_index_write_keeps_prior_entries},
 	{"failed_index_write_on_first_block", test_failed_index_write_on_first_block},
 	{"failed_filemark_write_rolls_back_all", test_failed_filemark_write_rolls_back_all},
 	{"failed_meta_write_rolls_back_filemarks", test_failed_meta_write_rolls_back_filemarks},
+	{"failed_sync_rolls_back_filemarks", test_failed_sync_rolls_back_filemarks},
+	{"failed_flush_stops_writes", test_failed_flush_stops_writes},
+	{"failed_meta_write_of_an_overwrite", test_failed_meta_write_of_an_overwrite},
 	{NULL, NULL}};

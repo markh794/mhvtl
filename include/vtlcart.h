@@ -259,7 +259,7 @@ int write_tape_block(const uint8_t *buf, uint32_t uncomp_size,
 					 uint32_t comp_size, const struct encryption *cp,
 					 uint8_t comp_type, uint8_t null_type, uint32_t crc, uint8_t *sam_stat);
 int format_partition(uint8_t *sam_stat);
-int format_tape(uint8_t *sam_stat);
+int format_tape(uint8_t partitions, uint8_t *sam_stat);
 
 int		 write_mam(int mam_fd, int mhvtl_fd);
 int		 read_mam(int mam_fd, int mhvtl_fd, struct MAM *mamp);
