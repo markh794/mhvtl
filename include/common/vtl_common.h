@@ -16,6 +16,12 @@
 #define VTL_PUT_DATA			0x203
 #define VTL_REMOVE_LU			0x205
 
+/* Recommended command timeouts, in seconds, reported by REPORT SUPPORTED
+ * OPERATION CODES.
+ */
+#define MHVTL_DEF_CMD_TIMEOUT  900
+#define MHVTL_LONG_CMD_TIMEOUT 3600
+
 #define VENDOR_ID_LEN	8
 #define PRODUCT_ID_LEN	16
 #define PRODUCT_REV_LEN 4

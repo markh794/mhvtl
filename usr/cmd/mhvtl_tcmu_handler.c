@@ -624,6 +624,34 @@ static void serve_without_daemon(struct handler_device *d, int dev_fd)
 
 /* ---- Per-device worker thread ---- */
 
+/*
+ * LIO fails a command not completed within cmd_time_out (30 s by default).
+ * Use the longest command timeout the daemons report. LIO refuses a write
+ * to the attribute while the backstore is exported.
+ */
+static void set_cmd_time_out(const struct handler_device *d)
+{
+	char path[512], want[16], have[16] = "unknown";
+
+	snprintf(path, sizeof(path),
+		 CONFIGFS_TARGET "/core/user_0/%s/attrib/cmd_time_out", d->bs_name);
+	snprintf(want, sizeof(want), "%d", MHVTL_LONG_CMD_TIMEOUT);
+
+	/* A reused backstore may already have the value */
+	if (configfs_read(path, have, sizeof(have)) == 0 &&
+	    atoi(have) == MHVTL_LONG_CMD_TIMEOUT)
+		return;
+	have[strcspn(have, "\n")] = '\0';
+	if (configfs_write(path, want) == 0)
+		return;
+
+	MHVTL_ERR("[%s] cmd_time_out is %s, cannot set it to %s seconds: %s. "
+		  "LIO fails a command that takes longer than cmd_time_out. "
+		  "An exported backstore takes a new value only after mhvtl "
+		  "is stopped and started again",
+		  d->bs_name, have, want, strerror(errno));
+}
+
 static void *device_worker(void *arg)
 {
 	struct handler_device *d = arg;
@@ -658,6 +686,7 @@ static void *device_worker(void *arg)
 		reused = 1;
 		MHVTL_LOG("[%s] Backstore already enabled, reusing it",
 			  d->bs_name);
+		set_cmd_time_out(d);
 		goto wait_uio;
 	}
 
@@ -692,15 +721,7 @@ static void *device_worker(void *arg)
 	snprintf(value, sizeof(value), "dev_type=%d", d->dev_type);
 	configfs_write(path, value);
 
-	/*
-	 * Set cmd_time_out for backstore.
-	 * For now, use MHVTL_LONG_CMD_TIMEOUT until it is decided, *where*
-	 * (in which config file) to configure this.
-	 */
-	snprintf(path, sizeof(path),
-		 CONFIGFS_TARGET "/core/user_0/%s/attrib/cmd_time_out", d->bs_name);
-	snprintf(value, sizeof(value), "%d", MHVTL_LONG_CMD_TIMEOUT);
-	configfs_write(path, value);
+	set_cmd_time_out(d);
 
 	/*
 	 * LIO names its PR state file aptpl_<vpd_unit_serial>. Set it

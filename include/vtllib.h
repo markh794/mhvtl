@@ -582,13 +582,9 @@ struct scsi_cmd {
 	struct lu_phy_attr *lu;
 };
 
-/* Recommended command timeouts, in seconds, reported by REPORT SUPPORTED
- * OPERATION CODES. A non-zero timeout also marks the op code as supported,
+/* A non-zero timeout (vtl_common.h) also marks the op code as supported,
  * which is what SCSI_OP_RANGE(0x00, 0xff, spc_illegal_op) leaves at zero.
  */
-#define MHVTL_DEF_CMD_TIMEOUT  900
-#define MHVTL_LONG_CMD_TIMEOUT 3600
-
 #define SCSI_OP(opcode, fn)                    \
 	[opcode] = {                               \
 		.cmd_perform = fn,                     \
