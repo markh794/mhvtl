@@ -23,6 +23,9 @@
 
 enum record { REC_NONE, REC_ISCSI, REC_ISCSI_TARGET };
 
+#define IQN_FORMAT	"iqn.YYYY-MM.reversed.domain[:suffix]"
+#define NAME_FORMAT	"in lower case: " IQN_FORMAT ", eui. and 16 hex digits, or naa. and 16 or 32 hex digits"
+
 static void set_err(char *errbuf, size_t errlen, int line, const char *fmt, ...)
 {
 	va_list	ap;
@@ -101,25 +104,71 @@ static int copy_value(char *dst, size_t len, const char *src, int line,
 	return 0;
 }
 
+/* n lower-case hex digits and nothing after them */
+static int hex_tail(const char *s, size_t n)
+{
+	size_t i;
+
+	for (i = 0; i < n; i++)
+		if (!isdigit((unsigned char)s[i]) && (s[i] < 'a' || s[i] > 'f'))
+			return 0;
+	return s[n] == '\0';
+}
+
 /*
- * An iSCSI name (RFC 7143 section 4.2.7) in the iqn., eui. or naa. format.
- * Names become configfs directory names, so only the characters RFC 3722
- * stringprep leaves in a name are accepted, and never '/'.
+ * "iqn." yyyy-mm "." reversed domain name [":" anything], RFC 3720 section
+ * 3.2.6.3.1: a valid month, then dot-separated labels of letters, digits
+ * and '-' that neither start nor end with '-'.
+ */
+static int valid_iqn(const char *s)
+{
+	const char	*c = s + 4, *label;
+	int		 i;
+
+	for (i = 0; i < 7; i++)
+		if (i == 4 ? c[i] != '-' : !isdigit((unsigned char)c[i]))
+			return 0;
+	i = (c[5] - '0') * 10 + c[6] - '0';
+	if (i < 1 || i > 12 || c[7] != '.')
+		return 0;
+	for (label = c += 8; ; c++) {
+		if (*c && *c != '.' && *c != ':')
+			continue;
+		if (c == label || *label == '-' || c[-1] == '-')
+			return 0;
+		if (*c != '.')
+			return 1;
+		label = c + 1;
+	}
+}
+
+/*
+ * An iSCSI name (RFC 7143 section 4.2.7): iqn. as above, eui. and 16 hex
+ * digits (section 4.2.7.5) or naa. and 16 or 32 hex digits (section
+ * 4.2.7.6). Section 4.2.7.2 also allows normalized non-ASCII UTF-8 (RFC
+ * 3722 stringprep); as before, only the ASCII subset is accepted: lower
+ * case letters, digits, '-', '.' and ':' (RFC 3722 section 6.2 prohibits
+ * the other ASCII characters, '/' included, so a name is also safe as a
+ * configfs directory name). Upper case is refused, not folded: a name
+ * differing from the one the initiator sends would never match.
  */
 int fab_valid_iscsi_name(const char *s)
 {
 	const char *c;
 
-	if (strncmp(s, "iqn.", 4) && strncmp(s, "eui.", 4) &&
-	    strncmp(s, "naa.", 4))
-		return 0;
-	if (strlen(s) > FAB_NAME_MAX - 1 || strlen(s) <= 4)
+	if (strlen(s) > FAB_NAME_MAX - 1)
 		return 0;
 	for (c = s; *c; c++)
 		if (!(islower((unsigned char)*c) || isdigit((unsigned char)*c) ||
 		      *c == '.' || *c == '-' || *c == ':'))
 			return 0;
-	return 1;
+	if (!strncmp(s, "iqn.", 4))
+		return valid_iqn(s);
+	if (!strncmp(s, "eui.", 4))
+		return hex_tail(s + 4, 16);
+	if (!strncmp(s, "naa.", 4))
+		return hex_tail(s + 4, 16) || hex_tail(s + 4, 32);
+	return 0;
 }
 
 /*
@@ -243,9 +292,12 @@ static int iscsi_field(struct fab_conf *conf, const char *name, char *value,
 		return 0;
 	}
 	if (!strcmp(name, "base name")) {
-		if (!fab_valid_iscsi_name(value)) {
+		/* .lib<ID> is appended: eui. and naa. names have a fixed
+		 * length, only an iqn. name can take a suffix */
+		if (strncmp(value, "iqn.", 4) || !fab_valid_iscsi_name(value)) {
 			set_err(errbuf, errlen, line,
-				"base name '%s' is not an iSCSI name", value);
+				"base name '%s' is not a lower case iqn. name (" IQN_FORMAT ")",
+				value);
 			return -1;
 		}
 		return copy_value(conf->base_name, sizeof(conf->base_name),
@@ -295,7 +347,7 @@ static int target_field(struct fab_conf *conf, struct fab_target *t,
 	if (!strcmp(name, "initiator name")) {
 		if (!fab_valid_iscsi_name(value)) {
 			set_err(errbuf, errlen, line,
-				"initiator name '%s' is not an iSCSI name (lower case iqn., eui. or naa.)",
+				"initiator name '%s' is not an iSCSI name (" NAME_FORMAT ")",
 				value);
 			return -1;
 		}
@@ -316,7 +368,8 @@ static int target_field(struct fab_conf *conf, struct fab_target *t,
 	if (!strcmp(name, "target name")) {
 		if (!fab_valid_iscsi_name(value)) {
 			set_err(errbuf, errlen, line,
-				"target name '%s' is not an iSCSI name", value);
+				"target name '%s' is not an iSCSI name (" NAME_FORMAT ")",
+				value);
 			return -1;
 		}
 		return copy_value(t->wwn, sizeof(t->wwn), value, line,

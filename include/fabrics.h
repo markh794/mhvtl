@@ -80,7 +80,10 @@ struct fab_conf {
  */
 int fab_conf_parse(FILE *fp, struct fab_conf *conf, char *errbuf, size_t errlen);
 
-/* An iSCSI name in the iqn., eui. or naa. format, safe as a directory name */
+/*
+ * An iSCSI name in the RFC 7143 section 4.2.7 iqn., eui. or naa. format, in
+ * lower case; such a name is safe as a directory name
+ */
 int fab_valid_iscsi_name(const char *s);
 
 /* ---- device.conf ---- */

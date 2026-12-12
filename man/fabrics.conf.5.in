@@ -28,8 +28,11 @@ targets listen on \fB0.0.0.0:3260\fR. A wildcard address and a specific
 address of the same family cannot share a port.
 .TP
 .BI "Base name: " iqn
-Prefix of the target names. Required unless every \fBiSCSI target\fR record
-has a \fBTarget name\fR. There is no default: an iSCSI name's naming
+Prefix of the target names, an \fBiqn.\fR name: \fBeui.\fR and \fBnaa.\fR
+names have a fixed length and cannot take the \fB.lib\fIID\fR suffix.
+Earlier versions accepted them; run \fBmhvtl-fabrics check\fR before
+upgrading.
+Required unless every \fBiSCSI target\fR record has a \fBTarget name\fR. There is no default: an iSCSI name's naming
 authority must be a domain its owner controls (RFC 7143 section 4.2.7.4).
 The sample configuration uses \fBiqn.2003-01.org.linux-iscsi.\fIhost\fB:mhvtl\fR,
 the prefix LIO's targetcli generates; put this host's name in place of
@@ -63,7 +66,10 @@ into \fBdemo mode\fR, where \fBANY\fR initiator can discover and use that target
 CHAP authentication still applies in demo mode, if configured.
 .RE
 .PP
-Names must be lower case \fBiqn.\fR, \fBeui.\fR or \fBnaa.\fR names. CHAP
+Names follow RFC 7143 section 4.2.7, in lower case:
+\fBiqn.\fIyyyy\fB-\fImm\fB.\fIreversed.domain\fR[\fB:\fIsuffix\fR],
+\fBeui.\fR and 16 hex digits, or \fBnaa.\fR and 16 or 32 hex digits;
+at most 223 bytes. Upper case is refused rather than folded. CHAP
 names and secrets are printable characters without blanks. RFC 7143 section
 9.2.1 asks for secrets of at least 96 bits, 12 characters; some initiators
 require 12 to 16.

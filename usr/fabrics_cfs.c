@@ -444,7 +444,11 @@ static void state_read(const struct fabric_ops *ops, struct owned *o)
 		return;
 	while (o->n < (int)(sizeof(o->wwn) / sizeof(o->wwn[0])) &&
 	       fscanf(fp, "%31s %223s", fabric, wwn) == 2)
-		if (!strcmp(fabric, ops->name) && fab_valid_iscsi_name(wwn))
+		/* Not fab_valid_iscsi_name(): a target created under looser
+		 * name rules must still be found and removed. A name empty
+		 * up to a NUL would name the fabric directory itself. */
+		if (!strcmp(fabric, ops->name) && wwn[0] && wwn[0] != '.' &&
+		    !strchr(wwn, '/'))
 			strcpy(o->wwn[o->n++], wwn);
 	fclose(fp);
 }
