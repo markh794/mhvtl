@@ -46,9 +46,20 @@ load_modules() {
 	case "$MHVTL_BACKEND" in
 	userland*)	return 0 ;;	# test backend: no kernel modules needed
 	tcmu*)		modprobe target_core_user && modprobe tcm_loop ;;
-	*)		modprobe mhvtl opts="$VTL_DEBUG" ;;
+	*)		modprobe mhvtl opts="$VTL_DEBUG" && check_module_version ;;
 	esac
 	modprobe sg
+}
+
+# modprobe leaves an already loaded mhvtl alone, so after the module package
+# is upgraded the old one keeps running until it is unloaded. Say so.
+check_module_version() {
+	l=$(cat /sys/module/mhvtl/version 2>/dev/null)
+	i=$(modinfo -F version mhvtl 2>/dev/null)
+	if [ -n "$l" ] && [ -n "$i" ] && [ "$l" != "$i" ]; then
+		log "mhvtl.ko $l is loaded, but $i is installed: reboot, or stop mhVTL and rmmod mhvtl, to use $i"
+	fi
+	return 0
 }
 
 # Print the device (queue) numbers for a kind: "Library" or "Drive".

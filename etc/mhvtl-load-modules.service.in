@@ -15,6 +15,10 @@ EnvironmentFile=-@CONF_PATH@/mhvtl.conf
 # -e: fail the unit when a module does not load, rather than reporting
 # success because the last modprobe (sg) did.
 ExecStart=/bin/sh -ec 'case "$MHVTL_BACKEND" in tcmu*) modprobe target_core_user; modprobe tcm_loop;; *) modprobe mhvtl opts=$VTL_DEBUG;; esac; modprobe sg'
+# modprobe leaves an already loaded mhvtl alone, so after the module package
+# is upgraded the old one keeps running until it is unloaded. Say so; never
+# fail the unit for it.
+ExecStartPost=-/bin/sh -c 'case "$MHVTL_BACKEND" in tcmu*|userland*) exit 0;; esac; l=$$(cat /sys/module/mhvtl/version 2>/dev/null); i=$$(modinfo -F version mhvtl 2>/dev/null); if [ -n "$$l" ] && [ -n "$$i" ] && [ "$$l" != "$$i" ]; then echo "mhvtl.ko $$l is loaded, but $$i is installed: reboot, or stop mhVTL and rmmod mhvtl, to use $$i"; fi'
 
 [Install]
 WantedBy=mhvtl.target

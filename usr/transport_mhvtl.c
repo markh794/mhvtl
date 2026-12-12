@@ -102,7 +102,7 @@ static int chrdev_create(unsigned minor)
 
 	majno = chrdev_get_major();
 	if (majno == -ENOENT) {
-		MHVTL_DBG(1, "** Incorrect version of kernel module loaded **");
+		MHVTL_DBG(1, "** Cannot read the mhvtl major number from sysfs **");
 		ret = -1;
 		goto err;
 	}
