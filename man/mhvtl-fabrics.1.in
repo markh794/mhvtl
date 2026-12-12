@@ -37,7 +37,9 @@ are removed. Does nothing when \fBMHVTL_BACKEND\fR is set to anything but
 .IP
 Each target gets iSCSI parameters suited to tape, which issues one command at
 a time: \fBInitialR2T=No\fR, \fBImmediateData=Yes\fR, \fBFirstBurstLength\fR
-262144, \fBMaxBurstLength\fR 1048576 and \fBMaxRecvDataSegmentLength\fR 262144.
+262144, \fBMaxBurstLength\fR 1048576, and \fBMaxRecvDataSegmentLength\fR and
+\fBMaxXmitDataSegmentLength\fR 262144 (LIO declares the latter to initiators
+as its MaxRecvDataSegmentLength).
 They take effect when an initiator logs in; initiators that offer less
 negotiate down. Each ACL gets a \fBdataout_timeout\fR of 30 seconds instead
 of LIO's 3, so a short network stall during a write does not close the
