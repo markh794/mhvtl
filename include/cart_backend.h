@@ -46,6 +46,14 @@ struct cart_backend {
 			  const void *buf, size_t len, off_t off);
 	int	(*truncate)(enum cart_stream s, int partition, off_t len);
 	int	(*sync)(enum cart_stream s, int partition);
+	/*
+	 * Optional (may be NULL). Start writing stream s out up to offset end;
+	 * with wait, return when that is written. An end of 0 writes nothing.
+	 * Returns 0, or -1 with errno set: a later sync() might not report the
+	 * failure again, so the caller treats it as a failed sync().
+	 */
+	int	(*writeback)(enum cart_stream s, int partition, off_t end,
+			     int wait);
 	int	(*fadvise_dontneed)(enum cart_stream s, int partition);
 
 	/*

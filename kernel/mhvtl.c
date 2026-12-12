@@ -118,7 +118,10 @@ static const char  mhvtl_driver_name[] = "mhvtl";
 #define SCSI_MAX_SG_CHAIN_SEGMENTS SG_ALL
 #endif
 
-#define TIMEOUT_FOR_USER_DAEMON 50000
+/* How long the daemon has to answer a command before the command fails: the
+ * longest command timeout the daemons report, in jiffies.
+ */
+#define TIMEOUT_FOR_USER_DAEMON (MHVTL_LONG_CMD_TIMEOUT * HZ)
 
 /* Default values for driver parameters */
 #define DEF_NUM_HOST 1
