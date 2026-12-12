@@ -115,6 +115,20 @@ int fab_topology_parse(FILE *fp, struct fab_topology *topo,
 int fab_plan(struct fab_conf *conf, const struct fab_topology *topo,
 	     char *errbuf, size_t errlen);
 
+/*
+ * The target that presents device <id> with the same layout: its library,
+ * or the drive itself when it is standalone. Sets t->id to that Library or
+ * Drive ID and t->luns as fab_plan() does (t->wwn stays empty). Returns the
+ * LUN initiators see for <id> (changer 0, a drive its Slot), or -1 with a
+ * message in errbuf. iSCSI and tcm_loop also use it as the TPG lun_N index;
+ * a fabric whose TPG LUN differs from the mapped LUN needs its own
+ * function for the TPG side. mhvtl_tcmu_handler uses it
+ * for its tcm_loop targets, so a library has the same LUNs on this host as
+ * over iSCSI.
+ */
+int fab_device_lun(const struct fab_topology *topo, long id,
+		   struct fab_target *t, char *errbuf, size_t errlen);
+
 /* ---- LIO configfs engine ---- */
 
 /*
