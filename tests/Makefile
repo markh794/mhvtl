@@ -32,6 +32,7 @@ TESTS = test_byteshift test_crc test_sense test_smc_slots test_vpd test_log_vols
 TESTS += test_dump_tape_loop
 TESTS += test_indx_rollback
 TESTS += test_change_partition
+TESTS += test_load_partition_failure
 TESTS += test_m8_mam
 
 TESTS += test_raw_read_mam
@@ -185,6 +186,10 @@ test_indx_rollback: test_indx_rollback.c acutest.h ../usr/libvtlscsi.so
 
 test_change_partition: test_change_partition.c acutest.h ../usr/libvtlscsi.so
 	$(CC) $(CFLAGS) $(IFLAGS) -o $@ test_change_partition.c \
+		-L ../usr -lvtlscsi -Wl,-rpath,'$$ORIGIN/../usr'
+
+test_load_partition_failure: test_load_partition_failure.c acutest.h ../usr/libvtlscsi.so
+	$(CC) $(CFLAGS) $(IFLAGS) -o $@ test_load_partition_failure.c \
 		-L ../usr -lvtlscsi -Wl,-rpath,'$$ORIGIN/../usr'
 
 test_dump_tape_output: test_dump_tape_output.c acutest.h ../usr/libvtlscsi.so
