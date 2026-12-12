@@ -31,6 +31,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -40,6 +41,7 @@
 char cfs_root[512] = "/sys/kernel/config/target";
 int cfs_fake;
 int fab_wait_seconds = -1;
+int fab_force;
 char fab_state_path[512] = "/run/mhvtl/fabrics.state";
 
 #define TPG	"tpgt_1"
@@ -549,6 +551,315 @@ int fab_remove(const struct fabric_ops *ops, const struct fab_conf *conf)
 	return ret;
 }
 
+/* ---- persistent reservations ---- */
+
+/*
+ * A problem check_pr() found: with fab_force a warning, else added to
+ * errbuf ("; "-separated) and *bad set
+ */
+static void pr_fail(char *errbuf, size_t errlen, int *bad, const char *fmt, ...)
+{
+	va_list	ap;
+	size_t	n = strlen(errbuf);
+
+	va_start(ap, fmt);
+	if (fab_force) {
+		fputs("warning: ", stderr);
+		vfprintf(stderr, fmt, ap);
+		fputc('\n', stderr);
+	} else {
+		if (n && n + 2 < errlen) {
+			strcpy(errbuf + n, "; ");
+			n += 2;
+		}
+		if (n + 1 < errlen)
+			vsnprintf(errbuf + n, errlen - n, fmt, ap);
+		*bad = 1;
+	}
+	va_end(ap);
+}
+
+/*
+ * The backstore the TPG LUN group lundir links to: its configfs path and
+ * name. 0 when found, 1 when lundir links nowhere, -1 with errno.
+ */
+static int lun_backstore(const char *lundir, char *path, char *name,
+			 size_t namelen)
+{
+	DIR		*d = opendir(lundir);
+	struct dirent	*e;
+	int		 r = 1, err = 0;
+
+	if (!d)
+		return -1;
+	while (r == 1 && (errno = 0, (e = readdir(d)))) {
+		char	 p[PATHLEN], l[PATHLEN];
+		char	*base;
+		ssize_t	 n;
+
+		if (mkpath(p, "%s/%s", lundir, e->d_name)) {
+			err = errno;
+			continue;
+		}
+		n = readlink(p, l, sizeof(l) - 1);
+		if (n < 0) {
+			if (errno != EINVAL)	/* EINVAL: not a link */
+				err = errno;
+			continue;
+		}
+		l[n] = '\0';
+		/* configfs links are relative to the group holding them */
+		if (l[0] == '/' ? mkpath(path, "%s", l) :
+				  mkpath(path, "%s/%s", lundir, l)) {
+			err = errno;
+			continue;
+		}
+		base = strrchr(l, '/');
+		snprintf(name, namelen, "%s", base ? base + 1 : l);
+		r = 0;
+	}
+	if (r == 1 && errno)	/* readdir() failed */
+		err = errno;
+	closedir(d);
+	if (r && err) {
+		errno = err;
+		return -1;
+	}
+	return r;
+}
+
+static int has_initiator(const struct fab_target *t, const char *iqn)
+{
+	int i;
+
+	for (i = 0; i < t->n_initiators; i++)
+		if (!strcmp(t->initiators[i], iqn))
+			return 1;
+	return 0;
+}
+
+/*
+ * Check TPG LUN <lun> of tpg (target wwn), which apply removes or relinks.
+ * Removing a mapped LUN, directly or by unlinking the TPG LUN, frees every
+ * registration of that node ACL on the device, and the reservation if it
+ * holds one:
+ * https://github.com/torvalds/linux/blob/v6.12/drivers/target/target_core_device.c#L448
+ * https://github.com/torvalds/linux/blob/v6.12/drivers/target/target_core_pr.c#L1343-L1380
+ * They can't be written back while the backstore is exported
+ * (https://github.com/torvalds/linux/blob/v6.12/drivers/target/target_core_configfs.c#L2080-L2083),
+ * and after a LUN change a handler restart doesn't restore them either: the
+ * APTPL records name the old mapped and TPG LUNs, which must both match
+ * (https://github.com/torvalds/linux/blob/v6.12/drivers/target/target_core_pr.c#L950-L954).
+ *
+ * Counted: lines of this fabric naming an initiator whose ACL maps the LUN
+ * and that keep, the same target ID in the new configuration, still lists.
+ * Assumes ACL lun_<N> maps TPG lun_<N>, as in every target apply builds.
+ * Linux v6.12 prints one line per registration, up to 383 characters,
+ * "<fabric> Node: <initiator>[,i,0x<ISID>] Key: ...", and silently stops
+ * when the page (4096 bytes) is full:
+ * https://github.com/torvalds/linux/blob/v6.12/drivers/target/target_core_configfs.c#L1935-L1974
+ */
+static void check_lun(const struct fabric_ops *ops, const char *wwn,
+		      const char *tpg, unsigned lun,
+		      const struct fab_target *keep, char *errbuf,
+		      size_t errlen, int *bad)
+{
+	char		 p[PATHLEN], path[PATHLEN], bs[PATHLEN], buf[4096];
+	char		 regs[4096] = "", *line, *save;
+	size_t		 flen = strlen(ops->name);
+	struct stat	 st;
+	int		 r;
+
+	if (mkpath(p, "%s/lun/lun_%u", tpg, lun) ||
+	    (r = lun_backstore(p, path, bs, sizeof(bs))) < 0) {
+		pr_fail(errbuf, errlen, bad,
+			"%s LUN %u: cannot find its backstore: %s", wwn, lun,
+			strerror(errno));
+		return;
+	}
+	if (r)
+		return;
+	if (mkpath(p, "%s/pr/res_pr_registered_i_pts", path) ||
+	    cfs_read(p, buf, sizeof(buf))) {
+		/* ENOENT: a kernel without the file */
+		if (errno != ENOENT)
+			pr_fail(errbuf, errlen, bad,
+				"%s LUN %u: cannot read the persistent reservation registrations of backstore %s: %s",
+				wwn, lun, bs, strerror(errno));
+		return;
+	}
+	if (strlen(buf) + 384 >= 4096) {
+		pr_fail(errbuf, errlen, bad,
+			"%s LUN %u: the persistent reservation registrations of backstore %s may be incomplete (the kernel lists at most a page)",
+			wwn, lun, bs);
+		return;
+	}
+
+	for (line = strtok_r(buf, "\n", &save); line;
+	     line = strtok_r(NULL, "\n", &save)) {
+		char	 iqn[FAB_NAME_MAX];
+		char	*node = strstr(line, " Node: ");
+		size_t	 n;
+
+		if (!node || (size_t)(node - line) != flen ||
+		    strncasecmp(line, ops->name, flen))
+			continue;
+		node += strlen(" Node: ");
+		n = strcspn(node, ", ");
+		if (!n || n >= sizeof(iqn))
+			continue;
+		memcpy(iqn, node, n);
+		iqn[n] = '\0';
+		if (!has_initiator(keep, iqn))
+			continue;
+		if (mkpath(p, "%s/acls/%s/lun_%u", tpg, iqn, lun) ||
+		    lstat(p, &st)) {
+			if (errno != ENOENT)	/* ENOENT: not mapped */
+				pr_fail(errbuf, errlen, bad,
+					"%s LUN %u: cannot check the ACL of %s: %s",
+					wwn, lun, iqn, strerror(errno));
+			continue;
+		}
+		if (S_ISDIR(st.st_mode) &&
+		    strlen(regs) + strlen(line) + 2 < sizeof(regs)) {
+			strcat(regs, " ");
+			strcat(regs, line);
+		}
+	}
+	if (regs[0])
+		pr_fail(errbuf, errlen, bad, fab_force ?
+			"%s LUN %u: dropping these persistent reservation registrations on backstore %s:%s" :
+			"%s LUN %u would drop the persistent reservation registrations on backstore %s of:%s",
+			wwn, lun, bs, regs);
+}
+
+/*
+ * Check every lun_<N> of the TPG of wwn that apply removes or relinks.
+ * planned: the target's new configuration (NULL: the target goes); keep: the
+ * configured target with the same ID (NULL: none, nothing to protect).
+ */
+static void check_tpg(const struct fabric_ops *ops, const char *wwn,
+		      const struct fab_target *planned,
+		      const struct fab_target *keep, char *errbuf,
+		      size_t errlen, int *bad)
+{
+	char		 tpg[PATHLEN], p[PATHLEN];
+	DIR		*d;
+	struct dirent	*e;
+	unsigned	 lun;
+
+	if (mkpath(tpg, "%s/%s/%s/" TPG, cfs_root, ops->name, wwn) ||
+	    mkpath(p, "%s/lun", tpg) || !(d = opendir(p))) {
+		/* ENOENT: no such target yet */
+		if (errno != ENOENT)
+			pr_fail(errbuf, errlen, bad, "%s: cannot list LUNs: %s",
+				wwn, strerror(errno));
+		return;
+	}
+	while (keep && (errno = 0, (e = readdir(d)))) {
+		char	bs[PATHLEN], ld[PATHLEN], path[PATHLEN];
+		int	i, moves = 1;
+
+		if (parse_lun_dir(e->d_name, &lun))
+			continue;
+		for (i = 0; planned && i < planned->n_luns; i++)
+			if (planned->luns[i].lun == lun &&
+			    !mkpath(ld, "%s/%s", p, e->d_name) &&
+			    !lun_backstore(ld, path, bs, sizeof(bs)) &&
+			    !strcmp(bs, planned->luns[i].backstore))
+				moves = 0;
+		if (moves)
+			check_lun(ops, wwn, tpg, lun, keep, errbuf, errlen, bad);
+	}
+	if (keep && errno)	/* readdir() failed */
+		pr_fail(errbuf, errlen, bad, "%s: cannot list LUNs: %s", wwn,
+			strerror(errno));
+	closedir(d);
+}
+
+/*
+ * The configured target that maps a backstore the TPG tpg links to, so a
+ * renamed target keeps its ID. *err: errno when a LUN can't be read.
+ */
+static const struct fab_target *match_target(const struct fab_conf *conf,
+					     const char *tpg, int *err)
+{
+	char		 p[PATHLEN];
+	DIR		*d;
+	struct dirent	*e;
+	const struct fab_target *t = NULL;
+
+	*err = 0;
+	if (mkpath(p, "%s/lun", tpg) || !(d = opendir(p))) {
+		if (errno != ENOENT)
+			*err = errno;
+		return NULL;
+	}
+	while (!t && (errno = 0, (e = readdir(d)))) {
+		char	ld[PATHLEN], path[PATHLEN], bs[PATHLEN] = "";
+		int	i, j, r;
+
+		if (e->d_name[0] == '.')
+			continue;
+		if (mkpath(ld, "%s/%s", p, e->d_name) ||
+		    (r = lun_backstore(ld, path, bs, sizeof(bs))) < 0) {
+			*err = errno;
+			continue;
+		}
+		if (r)		/* links nowhere */
+			continue;
+		for (i = 0; !t && i < conf->n_targets; i++)
+			for (j = 0; j < conf->targets[i].n_luns; j++)
+				if (!strcmp(conf->targets[i].luns[j].backstore, bs))
+					t = &conf->targets[i];
+	}
+	if (!t && errno)	/* readdir() failed */
+		*err = errno;
+	closedir(d);
+	return t;
+}
+
+/*
+ * Before changing anything: refuse when a LUN apply removes or relinks
+ * would drop registrations of an initiator the configuration still lists
+ * for that target ID, or when that can't be ruled out, unless fab_force.
+ * Initiators and target records deleted from the configuration lose theirs
+ * without a check. Nothing locks out a PERSISTENT RESERVE OUT while apply
+ * runs, so one made after this check can still be lost.
+ */
+static int check_pr(const struct fabric_ops *ops, const struct fab_conf *conf,
+		    const struct owned *o, char *errbuf, size_t errlen)
+{
+	const struct fab_target *keep = NULL;
+	char			 tpg[PATHLEN];
+	int			 i, err, bad = 0;
+
+	errbuf[0] = '\0';
+	for (i = 0; i < o->n; i++) {
+		if (conf_has_wwn(conf, o->wwn[i]))
+			continue;
+		if (mkpath(tpg, "%s/%s/%s/" TPG, cfs_root, ops->name, o->wwn[i]))
+			err = errno;
+		else
+			keep = match_target(conf, tpg, &err);
+		if (err)
+			pr_fail(errbuf, errlen, &bad,
+				"%s: cannot tell which target it was: %s",
+				o->wwn[i], strerror(err));
+		else
+			check_tpg(ops, o->wwn[i], NULL, keep, errbuf, errlen,
+				  &bad);
+	}
+	for (i = 0; i < conf->n_targets; i++)
+		check_tpg(ops, conf->targets[i].wwn, &conf->targets[i],
+			  &conf->targets[i], errbuf, errlen, &bad);
+	if (!bad)
+		return 0;
+	pr_fail(errbuf, errlen, &bad,
+		"a handler restart does not bring them back; nothing was changed. Have the initiators release and unregister, or run mhvtl-fabrics -f apply");
+	return -1;
+}
+
 /* ---- apply ---- */
 
 /* Remove mapped LUN <lun> from every ACL of tpg */
@@ -751,6 +1062,9 @@ int fab_apply(const struct fabric_ops *ops, const struct fab_conf *conf,
 
 	if (wait_backstores(conf, errbuf, errlen))
 		return -1;
+	state_read(ops, &o);
+	if (check_pr(ops, conf, &o, errbuf, errlen))
+		return -2;
 
 	if (mkpath(p, "%s/%s", cfs_root, ops->name) || cfs_mkdir(p)) {
 		set_err(errbuf, errlen, "cannot create %s (is the %s fabric module available?): %s",
@@ -759,7 +1073,6 @@ int fab_apply(const struct fabric_ops *ops, const struct fab_conf *conf,
 	}
 
 	/* Targets created by an earlier apply whose record is gone */
-	state_read(ops, &o);
 	for (i = 0; i < o.n; i++)
 		if (!conf_has_wwn(conf, o.wwn[i]))
 			remove_target(ops, o.wwn[i]);
