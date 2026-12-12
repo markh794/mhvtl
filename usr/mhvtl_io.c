@@ -404,6 +404,37 @@ static uint32_t mhvtl_crc32c(unsigned char const *buf, size_t size) {
 }
 
 /*
+ * Errors to inject into reads, for testing how initiators handle them
+ * ("vtlcmd <drive> inject ..."). Each counter holds the number of bytes of
+ * block data still to be read before the error is injected into the block
+ * that reaches it; 0 means nothing is injected.
+ */
+static uint64_t inject_read_error_after;
+static uint64_t inject_bad_data_after;
+
+void inject_read_error(uint64_t after_bytes) {
+	inject_read_error_after = after_bytes;
+}
+
+void inject_bad_data(uint64_t after_bytes) {
+	inject_bad_data_after = after_bytes;
+}
+
+/* Count a block of blk_size bytes against *after_bytes. Return 1, and
+ * disarm the counter, if the error is due in this block.
+ */
+static int inject_due(uint64_t *after_bytes, uint32_t blk_size) {
+	if (*after_bytes == 0)
+		return 0;
+	if (*after_bytes <= blk_size) {
+		*after_bytes = 0;
+		return 1;
+	}
+	*after_bytes -= blk_size;
+	return 0;
+}
+
+/*
  * Return number of bytes read.
  *        0 on error with sense[] filled in...
  */
@@ -484,6 +515,16 @@ int readBlock(uint8_t *buf, uint32_t request_sz, int sili, int lbp_method, uint8
 		return 0;
 	}
 
+	/* An injected read error loses the block: the read fails and the tape
+	 * is positioned after it, as after an unrecoverable read on a real drive.
+	 */
+	if (inject_due(&inject_read_error_after, blk_size)) {
+		MHVTL_LOG("Injecting a read error at block %u", blk_number);
+		position_blocks_forw(1, sam_stat);
+		sam_medium_error(E_UNRECOVERED_READ, sam_stat);
+		return 0;
+	}
+
 	/* With LBP the request includes the 4 bytes of protection information.
 	 * A block that does not fit the request together with them goes through
 	 * the bounce buffer, so that no more than request_sz bytes reach buf (a
@@ -533,6 +574,18 @@ int readBlock(uint8_t *buf, uint32_t request_sz, int sili, int lbp_method, uint8
 			goto free_bounce_buf;
 		}
 		MHVTL_DBG(3, "Recorded CRC: 0x%08x, calculated CRC: 0x%08x", pre_crc, post_crc);
+	}
+
+	/* Injected bad data is returned without an error, after the block's own
+	 * CRC check, so that only the initiator can notice it.
+	 */
+	if (inject_due(&inject_bad_data_after, blk_size)) {
+		static const uint8_t pattern[] = {0xde, 0xad, 0xbe, 0xef};
+		uint32_t			 i;
+
+		MHVTL_LOG("Injecting bad data into block %u", blk_number);
+		for (i = 0; i < rc; i++)
+			bounce_buffer[i] = pattern[i % sizeof(pattern)];
 	}
 
 	/* Update Logical Block Protection CRC */
