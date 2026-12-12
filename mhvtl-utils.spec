@@ -49,7 +49,7 @@ Release: 1%{?dist}
 # carry it; the mhvtl-kmod capability stays epoch-less on purpose.
 Epoch: 1
 %endif
-License: GPL
+License: GPL-2.0-or-later
 URL: http://sites.google.com/site/linuxvtl2/
 
 Source: mhvtl-%{version}.tgz
