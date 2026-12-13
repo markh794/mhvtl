@@ -1851,6 +1851,45 @@ static const char *compression_name(uint8_t type) {
 	}
 }
 
+/* "inject [hard|soft] read_error|write_error <n>" or "inject bad_data <n>",
+ * as vtlcmd checked them; n of 0 disarms the error.
+ */
+static void process_inject(const char *text) {
+	char				 word[2][32];
+	const char			*type;
+	uint64_t			 after_bytes;
+	enum inject_severity severity = INJECT_HARD;
+	int					 has_severity;
+
+	if (sscanf(text, "inject %31s %31s %" SCNu64, word[0], word[1], &after_bytes) == 3) {
+		has_severity = 1;
+		type		 = word[1];
+		if (!strcmp(word[0], "soft"))
+			severity = INJECT_SOFT;
+		else if (strcmp(word[0], "hard"))
+			goto invalid;
+	} else if (sscanf(text, "inject %31s %" SCNu64, word[0], &after_bytes) == 2) {
+		has_severity = 0;
+		type		 = word[0];
+	} else {
+		goto invalid;
+	}
+
+	if (!strcmp(type, "read_error"))
+		inject_read_error(after_bytes, severity);
+	else if (!strcmp(type, "write_error"))
+		inject_write_error(after_bytes, severity);
+	else if (!strcmp(type, "bad_data") && !has_severity)
+		inject_bad_data(after_bytes);
+	else
+		goto invalid;
+	MHVTL_LOG("%s: %s", after_bytes ? "Armed" : "Cancelled", text);
+	return;
+
+invalid:
+	MHVTL_LOG("Invalid inject command: %s", text);
+}
+
 static int processMessageQ(struct q_msg *msg, uint8_t *sam_stat) {
 	char			   *pcl;
 	char				s[128];
@@ -2116,6 +2155,9 @@ static int processMessageQ(struct q_msg *msg, uint8_t *sam_stat) {
 			lu_ssc.delay_position = 0;
 		MHVTL_DBG(2, "Setting delay_position to %d", lu_ssc.delay_position);
 	}
+	if (!strncmp(msg->text, "inject", 6))
+		process_inject(msg->text);
+
 	if (!strncmp(msg->text, "debug", 5)) {
 		if (debug > 4) {
 			debug = 1;

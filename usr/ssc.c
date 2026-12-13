@@ -440,6 +440,7 @@ uint8_t ssc_write_6(struct scsi_cmd *cmd) {
 	int count;
 	int sz;
 	int k;
+	int recovered = 0;
 
 	set_current_state(MHVTL_STATE_WRITING);
 
@@ -479,7 +480,12 @@ uint8_t ssc_write_6(struct scsi_cmd *cmd) {
 		for (k = 0; k < count; k++) {
 			int written = writeBlock(cmd, sz, (uint32_t)k * sz) ? 1 : 0;
 
-			if (*sam_stat) {
+			if (*sam_stat && (sense[2] & 0x0f) == RECOVERED_ERROR) {
+				/* The block was written: the rest of the transfer
+				 * goes on, and the command reports the error.
+				 */
+				recovered = 1;
+			} else if (*sam_stat) {
 				/* Fixed block mode: the command stops here, so
 				 * INFORMATION is the transfer length minus the
 				 * blocks written - including the block that
@@ -495,7 +501,7 @@ uint8_t ssc_write_6(struct scsi_cmd *cmd) {
 			}
 		}
 	}
-	return SAM_STAT_GOOD;
+	return recovered ? SAM_STAT_CHECK_CONDITION : SAM_STAT_GOOD;
 }
 
 /*

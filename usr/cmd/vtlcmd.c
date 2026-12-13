@@ -79,6 +79,9 @@ static void usage(char *prog) {
 	fprintf(stderr, "   delay rewind n -> Set rewind delay to n seconds\n");
 	fprintf(stderr, "   delay position n -> Set position delay to n seconds\n");
 	fprintf(stderr, "   delay thread n -> Set thread delay to n seconds\n");
+	fprintf(stderr, "   inject [hard|soft] read_error n  -> Fail the read reaching n more bytes\n");
+	fprintf(stderr, "   inject [hard|soft] write_error n -> Fail the write reaching n more bytes\n");
+	fprintf(stderr, "   inject bad_data n                -> Corrupt the read reaching n more bytes\n");
 	fprintf(stderr, "\nLibrary specific commands:\n");
 	fprintf(stderr, "   add slot     -> Add a slot to library\n");
 	fprintf(stderr, "   online       -> To enable library\n");
@@ -244,6 +247,28 @@ const char *Check_append_only(int argc, char **argv) {
 	return "Append Only : missing Yes / No";
 }
 
+/* inject [hard|soft] read_error|write_error <n>, or inject bad_data <n> */
+const char *Check_inject(int argc, char **argv) {
+	int type = 3; /* argv[] index of the error type */
+
+	if (argc == 6) {
+		if (strcmp(argv[3], "hard") && strcmp(argv[3], "soft"))
+			return "inject : severity is not hard or soft";
+		type = 4;
+	} else if (argc != 5) {
+		return "inject : expected [hard|soft] read_error / write_error, or bad_data, and a byte count";
+	}
+	if (!strcmp(argv[type], "bad_data")) {
+		if (type != 3)
+			return "inject : bad_data takes no severity";
+	} else if (strcmp(argv[type], "read_error") && strcmp(argv[type], "write_error")) {
+		return "inject : type is not read_error, write_error or bad_data";
+	}
+	if (!isnumeric(argv[type + 1]))
+		return "inject : byte count not numeric";
+	return NULL;
+}
+
 const char *Check_List(int argc, char **argv) {
 	if (argc != 4)
 		return "list map : too many args";
@@ -341,6 +366,8 @@ const char *Check_Params(int argc, char **argv) {
 				err = Check_append_only(argc, argv);
 				return err;
 			}
+			if (!strcmp(argv[2], "inject"))
+				return Check_inject(argc, argv);
 
 			/* Library commands */
 			if (!strcmp(argv[2], "add")) {
@@ -414,6 +441,7 @@ const char *Check_DeviceCommand(const char *buf, int device_type) {
 		} else if (!strncasecmp(buf, "delay rewind", 12)) {
 		} else if (!strncasecmp(buf, "delay position", 14)) {
 		} else if (!strncasecmp(buf, "delay thread", 12)) {
+		} else if (!strncmp(buf, "inject", 6)) {
 		} else {
 			return "Command for tape not allowed";
 		}

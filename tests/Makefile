@@ -75,6 +75,7 @@ INTEGRATION_TESTS += test_log_volstat_strings
 INTEGRATION_TESTS += test_encryption_read_key
 INTEGRATION_TESTS += test_encryption_gcm
 INTEGRATION_TESTS += test_ssc_load_unload
+INTEGRATION_TESTS += test_inject_errors
 
 INTEGRATION_TESTS += test_smc_drive_absent
 INTEGRATION_TESTS += test_log_volstat_len
@@ -248,6 +249,9 @@ test_mode_sense_saved: test_mode_sense_saved.c acutest.h helpers/scsi_harness.h 
 	$(CC) $(CFLAGS) $(IFLAGS) -o $@ $<
   
 test_ssc_load_unload: test_ssc_load_unload.c acutest.h helpers/scsi_harness.h helpers/device_conf_gen.h
+	$(CC) $(CFLAGS) $(IFLAGS) -o $@ $<
+
+test_inject_errors: test_inject_errors.c acutest.h helpers/scsi_harness.h helpers/device_conf_gen.h
 	$(CC) $(CFLAGS) $(IFLAGS) -o $@ $<
 
 test_ssc_erase: test_ssc_erase.c acutest.h helpers/scsi_harness.h helpers/device_conf_gen.h

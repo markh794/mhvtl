@@ -578,6 +578,11 @@ static void return_sense(uint8_t key, uint32_t asc_ascq, struct s_sd *sd, uint8_
 	}
 }
 
+void sam_recovered_error(uint16_t ascq, uint8_t *sam_stat) {
+	MHVTL_DBG(1, "[Key/ASC/ASCQ] [%02x/%02x/%02x]", RECOVERED_ERROR, (ascq >> 8) & 0xff, ascq & 0xff);
+	return_sense(RECOVERED_ERROR, ascq, NULL, sam_stat);
+}
+
 void sam_unit_attention(uint16_t ascq, uint8_t *sam_stat) {
 	MHVTL_DBG(1, "[Key/ASC/ASCQ] [%02x/%02x/%02x]", UNIT_ATTENTION, (ascq >> 8) & 0xff, ascq & 0xff);
 	return_sense(UNIT_ATTENTION, ascq, NULL, sam_stat);

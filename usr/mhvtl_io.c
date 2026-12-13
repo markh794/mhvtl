@@ -404,6 +404,55 @@ static uint32_t mhvtl_crc32c(unsigned char const *buf, size_t size) {
 }
 
 /*
+ * Errors to inject, for testing how initiators handle them
+ * ("vtlcmd <drive> inject ..."). Each is injected into the block which brings
+ * the data read, or written, since it was armed to after_bytes bytes, and
+ * then disarms itself.
+ */
+struct injection {
+	uint64_t			 after_bytes;
+	enum inject_severity severity; /* INJECT_NONE: nothing armed */
+};
+
+static struct injection inject_read;
+static struct injection inject_write;
+static struct injection inject_bad;
+
+static void inject_arm(struct injection *inj, uint64_t after_bytes,
+					   enum inject_severity severity) {
+	inj->after_bytes = after_bytes;
+	inj->severity	 = after_bytes ? severity : INJECT_NONE;
+}
+
+void inject_read_error(uint64_t after_bytes, enum inject_severity severity) {
+	inject_arm(&inject_read, after_bytes, severity);
+}
+
+void inject_write_error(uint64_t after_bytes, enum inject_severity severity) {
+	inject_arm(&inject_write, after_bytes, severity);
+}
+
+void inject_bad_data(uint64_t after_bytes) {
+	inject_arm(&inject_bad, after_bytes, INJECT_HARD);
+}
+
+/* Count a block of blk_size bytes against inj. Return the severity of the
+ * error, and disarm it, if it is due in this block; INJECT_NONE otherwise.
+ */
+static enum inject_severity inject_due(struct injection *inj, uint32_t blk_size) {
+	enum inject_severity severity = inj->severity;
+
+	if (severity == INJECT_NONE)
+		return INJECT_NONE;
+	if (inj->after_bytes <= blk_size) {
+		inject_arm(inj, 0, INJECT_NONE);
+		return severity;
+	}
+	inj->after_bytes -= blk_size;
+	return INJECT_NONE;
+}
+
+/*
  * Return number of bytes read.
  *        0 on error with sense[] filled in...
  */
@@ -417,6 +466,7 @@ int readBlock(uint8_t *buf, uint32_t request_sz, int sili, int lbp_method, uint8
 	uint32_t lbp_crc;
 	uint8_t *bounce_buffer;
 	int		 lbp_sz;
+	enum inject_severity read_error;
 
 	MHVTL_DBG(3, "Request to read: %u bytes at partition/header %u/%u, SILI: %d, LBP_method: %s",
 			  request_sz, c_pos->partition_id, c_pos->blk_number, sili,
@@ -484,6 +534,18 @@ int readBlock(uint8_t *buf, uint32_t request_sz, int sili, int lbp_method, uint8
 		return 0;
 	}
 
+	/* An injected hard read error loses the block: the read fails and the
+	 * tape is positioned after it, as after an unrecoverable read on a real
+	 * drive.
+	 */
+	read_error = inject_due(&inject_read, blk_size);
+	if (read_error == INJECT_HARD) {
+		MHVTL_LOG("Injecting a read error at block %u", blk_number);
+		position_blocks_forw(1, sam_stat);
+		sam_medium_error(E_UNRECOVERED_READ, sam_stat);
+		return 0;
+	}
+
 	/* With LBP the request includes the 4 bytes of protection information.
 	 * A block that does not fit the request together with them goes through
 	 * the bounce buffer, so that no more than request_sz bytes reach buf (a
@@ -533,6 +595,18 @@ int readBlock(uint8_t *buf, uint32_t request_sz, int sili, int lbp_method, uint8
 			goto free_bounce_buf;
 		}
 		MHVTL_DBG(3, "Recorded CRC: 0x%08x, calculated CRC: 0x%08x", pre_crc, post_crc);
+	}
+
+	/* Injected bad data is returned without an error, after the block's own
+	 * CRC check, so that only the initiator can notice it.
+	 */
+	if (inject_due(&inject_bad, blk_size) != INJECT_NONE) {
+		static const uint8_t pattern[] = {0xde, 0xad, 0xbe, 0xef};
+		uint32_t			 i;
+
+		MHVTL_LOG("Injecting bad data into block %u", blk_number);
+		for (i = 0; i < rc; i++)
+			bounce_buffer[i] = pattern[i % sizeof(pattern)];
 	}
 
 	/* Update Logical Block Protection CRC */
@@ -625,6 +699,14 @@ int readBlock(uint8_t *buf, uint32_t request_sz, int sili, int lbp_method, uint8
 	} else if (lbp_sz < blk_size) {
 		if (!sili || get_unaligned_be24(&modeBlockDescriptor[5]))
 			mk_sense_short_block(lbp_sz, blk_size, sam_stat);
+	}
+
+	/* An injected soft read error returns the block as read, with RECOVERED
+	 * ERROR, unless the read has something else to report.
+	 */
+	if (read_error == INJECT_SOFT && *sam_stat == SAM_STAT_GOOD) {
+		MHVTL_LOG("Injecting a recovered read error at block %u", blk_number);
+		sam_recovered_error(E_READ_ERROR, sam_stat);
 	}
 
 	return rc;
@@ -1291,6 +1373,7 @@ int writeBlock(struct scsi_cmd *cmd, uint32_t src_sz, uint32_t src_offset) {
 	uint8_t			   *sam_stat   = &cmd->dbuf_p->sam_stat;
 	uint32_t			lbp_sz	   = src_sz;
 	int					lbp_method = 0;
+	enum inject_severity write_error;
 
 	lu_priv = (struct priv_lu_ssc *)cmd->lu->lu_private;
 	src_len = 0;
@@ -1341,7 +1424,17 @@ int writeBlock(struct scsi_cmd *cmd, uint32_t src_sz, uint32_t src_offset) {
 		return src_len;
 	}
 
-	if (lu_priv->mamp->MediumType == MEDIA_TYPE_NULL) {
+	write_error = inject_due(&inject_write, lbp_sz);
+	if (write_error == INJECT_HARD) {
+		/* An injected hard write error writes nothing, and leaves the tape
+		 * positioned before the block. As at EOM, INFORMATION in variable
+		 * mode is the transfer length; the caller sets it in fixed mode.
+		 */
+		MHVTL_LOG("Injecting a write error at block %u", c_pos->blk_number);
+		sam_medium_error(E_WRITE_ERROR, sam_stat);
+		if (cmd->scb && !(cmd->scb[1] & 1))
+			put_unaligned_be32(src_sz, &sense[3]);
+	} else if (lu_priv->mamp->MediumType == MEDIA_TYPE_NULL) {
 		/* Don't compress if null tape media */
 		src_len = writeBlock_nocomp(cmd, lbp_sz, src_offset, TRUE, 0);
 	} else if (*lu_priv->compressionFactor == MHVTL_NO_COMPRESSION) {
@@ -1408,6 +1501,15 @@ int writeBlock(struct scsi_cmd *cmd, uint32_t src_sz, uint32_t src_offset) {
 		remaining_capacity = 0L;
 
 	put_unaligned_be64(remaining_capacity, &mam.remaining_capacity);
+
+	/* An injected soft write error leaves the block written, with RECOVERED
+	 * ERROR, unless early warning has to be reported.
+	 */
+	if (write_error == INJECT_SOFT && *sam_stat == SAM_STAT_GOOD) {
+		MHVTL_LOG("Injecting a recovered write error at block %u",
+				  c_pos->blk_number - 1);
+		sam_recovered_error(E_WRITE_ERROR, sam_stat);
+	}
 
 	return src_len;
 }

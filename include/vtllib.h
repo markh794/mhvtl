@@ -810,6 +810,7 @@ int	 check_inquiry_data_has_changed(uint8_t *);
 void reset_device(void);
 void set_inquiry_data_changed(void);
 
+void sam_recovered_error(uint16_t ascq, uint8_t *sam_stat);
 void sam_unit_attention(uint16_t ascq, uint8_t *sam_stat);
 void sam_not_ready(uint16_t ascq, uint8_t *sam_stat);
 void sam_illegal_request(uint16_t ascq, struct s_sd *sd, uint8_t *sam_stat);
