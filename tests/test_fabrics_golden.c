@@ -387,7 +387,7 @@ static void run(const char *what, const char *text, const char *devconf,
 	dup2(fd, 2);
 	close(fd);
 	cfs_fake_log = open_memstream(&ops, &len);
-	r = remove ? fab_remove(&fabric_iscsi, &conf) :
+	r = remove ? fab_remove(&fabric_iscsi, &conf, err, sizeof(err)) :
 		     fab_apply(&fabric_iscsi, &conf, err, sizeof(err));
 	fclose(cfs_fake_log);
 	cfs_fake_log = NULL;
