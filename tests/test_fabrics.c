@@ -445,6 +445,29 @@ void test_warn_short_secret(void)
 	TEST_CHECK_(strstr(w, "shorter") == NULL, "unused record secret: %s", w);
 }
 
+/* A family with portals but no Allowed network gets only local connections */
+void test_warn_allowed_network(void)
+{
+	char *w;
+
+	w = warnings("iSCSI:\n Portal: 192.0.2.10\n Allowed network: 2001:db8::/32\n");
+	TEST_CHECK_(strstr(w, "f.conf: no IPv4 Allowed network") != NULL, "v4 portal: %s", w);
+	w = warnings("iSCSI:\n Portal: [2001:db8::1]\n Allowed network: 192.0.2.0/24\n");
+	TEST_CHECK_(strstr(w, "no IPv6 Allowed network") != NULL, "v6 portal: %s", w);
+	/* [::] takes IPv4 too */
+	w = warnings("iSCSI:\n Portal: [::]\n Allowed network: 2001:db8::/32\n");
+	TEST_CHECK_(strstr(w, "no IPv4 Allowed network") != NULL, "[::] portal: %s", w);
+	/* No Portal line: the default portal is IPv4 */
+	w = warnings("iSCSI:\n Allowed network: 2001:db8::/32\n");
+	TEST_CHECK_(strstr(w, "no IPv4 Allowed network") != NULL, "default portal: %s", w);
+	w = warnings("iSCSI:\n Portal: 192.0.2.10\n Portal: [2001:db8::1]\n"
+		     " Allowed network: 192.0.2.0/24\n Allowed network: 2001:db8::/32\n");
+	TEST_CHECK_(strstr(w, "Allowed network") == NULL, "both families: %s", w);
+	/* Without any Allowed network nothing is filtered */
+	w = warnings("iSCSI:\n Portal: 192.0.2.10\n");
+	TEST_CHECK_(strstr(w, "Allowed network") == NULL, "no filter: %s", w);
+}
+
 void test_per_initiator_chap(void)
 {
 	const char *s =
@@ -1694,6 +1717,7 @@ TEST_LIST = {
 	{ "chap_secret_length", test_chap_secret_length },
 	{ "chap_secret_one_direction", test_chap_secret_one_direction },
 	{ "warn_short_secret", test_warn_short_secret },
+	{ "warn_allowed_network", test_warn_allowed_network },
 	{ "per_initiator_chap", test_per_initiator_chap },
 	{ "per_initiator_chap_errors", test_per_initiator_chap_errors },
 	{ "warn_no_chap", test_warn_no_chap },
