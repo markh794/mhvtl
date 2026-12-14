@@ -9,6 +9,7 @@
 #   make          — build all tests
 #   make test     — build and run all tests
 #   make raw      — run the raw block-device tests on a loop device (sudo)
+#   make golden   — regenerate the mhvtl-fabrics golden files (golden/fabrics)
 #   make clean    — remove binaries
 #
 
@@ -41,6 +42,8 @@ TESTS += test_dump_tape_options
 
 # mhvtl-fabrics: config parsing and the configfs engine on a fake tree
 TESTS += test_fabrics
+# mhvtl-fabrics: configfs output and write order compared with golden/fabrics
+TESTS += test_fabrics_golden
 
 TESTS += test_tcmu_aptpl
 
@@ -83,7 +86,7 @@ INTEGRATION_TESTS += test_load_unit_attention
 INTEGRATION_TESTS += test_smc_map_unit_attention
 INTEGRATION_TESTS += test_smc_prevent_removal
 
-.PHONY: all test clean raw
+.PHONY: all test clean raw golden
 
 all: $(TESTS) $(INTEGRATION_TESTS) $(RAW_TESTS)
 
@@ -108,6 +111,16 @@ test_log_volstat: test_log_volstat.c acutest.h
 FABRICS_SRC = ../usr/fabrics_conf.c ../usr/fabrics_cfs.c ../usr/fabrics_nft.c
 test_fabrics: test_fabrics.c acutest.h $(FABRICS_SRC) ../include/fabrics.h
 	$(CC) $(CFLAGS) $(IFLAGS) -o $@ test_fabrics.c $(FABRICS_SRC)
+
+test_fabrics_golden: test_fabrics_golden.c acutest.h $(FABRICS_SRC) ../include/fabrics.h
+	$(CC) $(CFLAGS) $(IFLAGS) -o $@ test_fabrics_golden.c $(FABRICS_SRC) \
+		-Wl,--wrap=opendir,--wrap=readdir,--wrap=closedir
+
+# Regenerate the expected mhvtl-fabrics output; review the diff before
+# committing it
+golden: test_fabrics_golden
+	rm -rf golden/fabrics
+	MHVTL_GOLDEN_UPDATE=1 ./test_fabrics_golden
 
 test_raw_bay_conf: test_raw_bay_conf.c acutest.h ../usr/raw_bay_conf.c ../include/raw_bay_conf.h
 	$(CC) $(CFLAGS) $(IFLAGS) -o $@ test_raw_bay_conf.c ../usr/raw_bay_conf.c

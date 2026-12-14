@@ -169,6 +169,11 @@ extern const struct fabric_ops fabric_iscsi;
  */
 extern char cfs_root[512];
 extern int cfs_fake;
+/*
+ * With cfs_fake, each configfs change (mkdir, write, symlink, unlink, rmdir)
+ * is appended here, path relative to cfs_root, in the order it is made
+ */
+extern FILE *cfs_fake_log;
 
 /*
  * Seconds fab_apply() waits for the handler to create the backstores; -1

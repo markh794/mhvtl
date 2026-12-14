@@ -40,6 +40,7 @@
 
 char cfs_root[512] = "/sys/kernel/config/target";
 int cfs_fake;
+FILE *cfs_fake_log;
 int fab_wait_seconds = -1;
 int fab_force;
 char fab_state_path[512] = "/run/mhvtl/fabrics.state";
@@ -76,7 +77,40 @@ static int mkpath(char *buf, const char *fmt, ...)
 
 /* ---- configfs primitives ---- */
 
-static int cfs_mkdir(const char *path);
+/* p relative to cfs_root, when it is under it */
+static const char *fake_rel(const char *p)
+{
+	size_t n = strlen(cfs_root);
+
+	return !strncmp(p, cfs_root, n) && p[n] == '/' ? p + n + 1 : p;
+}
+
+/* With cfs_fake, append one configfs change to cfs_fake_log, in order */
+static void fake_log(const char *op, const char *path, const char *arg)
+{
+	if (!cfs_fake_log)
+		return;
+	fprintf(cfs_fake_log, "%s %s%s%s\n", op, fake_rel(path),
+		arg ? " " : "", arg ? fake_rel(arg) : "");
+}
+
+/*
+ * configfs creates a group's default subdirectories itself; a plain test
+ * directory does not, so there the parents of path are created as needed.
+ */
+static int fake_parents(const char *path)
+{
+	char	tmp[PATHLEN], *p;
+
+	snprintf(tmp, sizeof(tmp), "%s", path);
+	for (p = tmp + strlen(cfs_root) + 1; (p = strchr(p, '/')); p++) {
+		*p = '\0';
+		if (mkdir(tmp, 0755) < 0 && errno != EEXIST)
+			return -1;
+		*p = '/';
+	}
+	return 0;
+}
 
 static int cfs_write(const char *path, const char *val)
 {
@@ -85,15 +119,9 @@ static int cfs_write(const char *path, const char *val)
 
 	/* attrib/, param/ and auth/ are default groups in configfs */
 	if (cfs_fake) {
-		char dir[PATHLEN], *slash;
-
-		snprintf(dir, sizeof(dir), "%s", path);
-		slash = strrchr(dir, '/');
-		if (slash) {
-			*slash = '\0';
-			if (cfs_mkdir(dir))
-				return -1;
-		}
+		if (fake_parents(path))
+			return -1;
+		fake_log("write", path, val);
 	}
 	fd = open(path, cfs_fake ? O_WRONLY | O_CREAT | O_TRUNC : O_WRONLY, 0644);
 	if (fd < 0)
@@ -133,22 +161,13 @@ static int is_dir(const char *path)
 	return lstat(path, &st) == 0 && S_ISDIR(st.st_mode);
 }
 
-/*
- * configfs creates a group's default subdirectories itself; a plain test
- * directory does not, so there parents are created as needed.
- */
 static int cfs_mkdir(const char *path)
 {
 	if (cfs_fake) {
-		char	tmp[PATHLEN], *p;
-
-		snprintf(tmp, sizeof(tmp), "%s", path);
-		for (p = tmp + strlen(cfs_root) + 1; (p = strchr(p, '/')); p++) {
-			*p = '\0';
-			if (mkdir(tmp, 0755) < 0 && errno != EEXIST)
-				return -1;
-			*p = '/';
-		}
+		if (fake_parents(path))
+			return -1;
+		if (!is_dir(path))
+			fake_log("mkdir", path, NULL);
 	}
 	if (mkdir(path, 0755) < 0 && errno != EEXIST)
 		return -1;
@@ -196,8 +215,11 @@ static int cfs_rmdir(const char *path)
 {
 	if (!is_dir(path))
 		return 0;
-	if (cfs_fake && fake_clear(path))
-		return -1;
+	if (cfs_fake) {
+		fake_log("rmdir", path, NULL);
+		if (fake_clear(path))
+			return -1;
+	}
 	return rmdir(path) < 0 && errno != ENOENT ? -1 : 0;
 }
 
@@ -214,8 +236,11 @@ static void unlink_links(const char *dir)
 		struct stat	st;
 
 		if (!mkpath(p, "%s/%s", dir, e->d_name) && !lstat(p, &st) &&
-		    S_ISLNK(st.st_mode))
+		    S_ISLNK(st.st_mode)) {
+			if (cfs_fake)
+				fake_log("unlink", p, NULL);
 			unlink(p);
+		}
 	}
 	closedir(d);
 }
@@ -249,16 +274,21 @@ static int ensure_link(const char *dir, const char *name, const char *target,
 		l[n] = '\0';
 		base = strrchr(l, '/');
 		base = base ? base + 1 : l;
-		if (!ok && !strcmp(base, want_base))
+		if (!ok && !strcmp(base, want_base)) {
 			ok = 1;
-		else
+		} else {
+			if (cfs_fake)
+				fake_log("unlink", p, NULL);
 			unlink(p);
+		}
 	}
 	closedir(d);
 	if (ok)
 		return 0;
 	if (mkpath(p, "%s/%s", dir, name))
 		return -1;
+	if (cfs_fake)
+		fake_log("symlink", p, target);
 	return symlink(target, p);
 }
 
