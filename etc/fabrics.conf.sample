@@ -17,6 +17,12 @@ VERSION: 1
 #   Portal:     address and port to listen on, repeatable. IPv6 in brackets,
 #               e.g. [2001:db8::10]:3260. Default 0.0.0.0:3260. A wildcard
 #               and a specific address can't share a port.
+#   Allowed network:
+#               source network that may reach the portals, repeatable, e.g.
+#               192.0.2.0/24 or 2001:db8::/32; a bare address is one host.
+#               Enforced on the portal ports with the nftables table
+#               "inet mhvtl_fabrics" (needs nft); without any, every address
+#               may connect. Not a credential: use CHAP too.
 #   Base name:  prefix of the target names: the target for library 10 is
 #               <Base name>.lib10. Required unless every target below sets
 #               its own Target name.
@@ -28,6 +34,7 @@ VERSION: 1
 # iqn.2024-01.com.example:vtl1.
 iSCSI:
  Portal: 192.0.2.10:3260
+# Allowed network: 192.0.2.0/24
  Base name: iqn.2003-01.org.linux-iscsi.vtl1:mhvtl
 
 # One record per exported library (or standalone drive), by its device.conf ID.

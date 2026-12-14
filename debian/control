@@ -49,6 +49,7 @@ Depends:
  mhvtl (= ${binary:Version}),
  ${misc:Depends},
  ${shlibs:Depends}
+Recommends: nftables
 Suggests: targetcli-fb
 Description: virtual tape library for Linux - TCMU backend and iSCSI export
  mhvtl emulates a SCSI medium changer and SCSI tape drives entirely in
