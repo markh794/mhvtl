@@ -463,7 +463,8 @@ static ssize_t raw_be_pwrite(enum cart_stream s, int partition,
 		errno = EBADF;
 		return -1;
 	}
-	/* The meta stream is rewritten in place: a rollback still restores it */
+	/* The meta stream is rewritten in place: still written, so that a
+	 * rollback restores it; a map that disagrees is rebuilt at load */
 	if (s != CART_STREAM_META && flush_has_failed())
 		return -1;
 	/* A write past the stream's capacity is end-of-medium, not a device
