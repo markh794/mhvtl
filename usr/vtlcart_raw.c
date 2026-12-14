@@ -72,6 +72,10 @@
  */
 static int devfd = -1;
 static int sb_loaded;
+/* Set by a failed flush (data may be lost) until the cartridge is closed */
+static int flush_failed;
+/* Written since the last commit: the next sync commits it */
+static int uncommitted;
 static unsigned dev_logical_sector = 512;
 static unsigned dev_physical_sector = 512;
 static struct mhvtl_raw_superblock sb;
@@ -164,6 +168,15 @@ static int sb_read_at(int fd, off_t off, struct mhvtl_raw_superblock *out)
 	return sb_is_valid(out);
 }
 
+/* After a failed flush the cartridge stays at its last commit: EIO */
+static int flush_has_failed(void)
+{
+	if (!flush_failed)
+		return 0;
+	errno = EIO;
+	return 1;
+}
+
 /*
  * Recompute the CRC over the active superblock and write both copies. Payload
  * and index writes are flushed first (fdatasync) so the superblock - which
@@ -172,9 +185,14 @@ static int sb_read_at(int fd, off_t off, struct mhvtl_raw_superblock *out)
  */
 static int sb_persist(int bump_generation)
 {
+	if (flush_has_failed())
+		return -1;
 	if (fdatasync(devfd) < 0) {
-		MHVTL_ERR("fdatasync before superblock commit failed: %s",
+		MHVTL_ERR("fdatasync before superblock commit failed: %s. "
+			  "The cartridge stays at its last commit and takes "
+			  "no more writes until it is unloaded",
 			  strerror(errno));
+		flush_failed = 1;
 		return -1;
 	}
 
@@ -210,6 +228,7 @@ static int sb_persist(int bump_generation)
 			  strerror(errno));
 		return -1;
 	}
+	uncommitted = 0;
 	return 0;
 }
 
@@ -308,6 +327,8 @@ void raw_close(void)
 	}
 	devfd = -1;
 	sb_loaded = 0;
+	flush_failed = 0;
+	uncommitted = 0;
 }
 
 /*
@@ -397,6 +418,8 @@ static int raw_be_create_partition(int partition)
 			  partition);
 		return 1;
 	}
+	if (flush_has_failed())
+		return 1;
 
 	/* An initial meta_header is filemark_count == 0 with zeroed padding. */
 	memset(zero, 0, sizeof(zero));
@@ -440,6 +463,10 @@ static ssize_t raw_be_pwrite(enum cart_stream s, int partition,
 		errno = EBADF;
 		return -1;
 	}
+	/* The meta stream is rewritten in place: still written, so that a
+	 * rollback restores it; a map that disagrees is rebuilt at load */
+	if (s != CART_STREAM_META && flush_has_failed())
+		return -1;
 	/* A write past the stream's capacity is end-of-medium, not a device
 	 * resize: refuse it with ENOSPC. */
 	if (off < 0 || (uint64_t)off + len > cap) {
@@ -456,6 +483,7 @@ static ssize_t raw_be_pwrite(enum cart_stream s, int partition,
 		uint64_t end = (uint64_t)off + (uint64_t)n;
 		if (end > region_used(s, partition))
 			region_set_used(s, partition, end);
+		uncommitted = 1;
 	}
 	return n;
 }
@@ -471,8 +499,14 @@ static int raw_be_truncate(enum cart_stream s, int partition, off_t len)
 		return -1;
 	}
 	/* Truncation is a logical-length change, not a device resize: record
-	 * the new used length in the partition table and persist it. */
+	 * the new used length in the partition table. A shorter index or data
+	 * stream is committed at once, before new blocks overwrite it; the
+	 * meta stream, rewritten in place, with the next sync. */
 	region_set_used(s, partition, (uint64_t)len);
+	if (s == CART_STREAM_META) {
+		uncommitted = 1;
+		return 0;
+	}
 	return sb_persist(0);
 }
 
@@ -488,7 +522,10 @@ static int raw_be_sync(enum cart_stream s, int partition)
 	/* Single device: a durable commit flushes payload+index, then writes a
 	 * freshly-generationed superblock. sb_persist() does the ordering, and
 	 * its fdatasync() also flushes the disk's write cache: on a block device
-	 * it sends the device a cache flush. */
+	 * it sends the device a cache flush. One commit covers every stream:
+	 * without writes since the last commit there is nothing to commit. */
+	if (!flush_failed && !uncommitted)
+		return 0;
 	return sb_persist(1);
 }
 
@@ -690,6 +727,9 @@ static int raw_be_save_mam(struct MAM *mamp)
 		errno = EBADF;
 		return -1;
 	}
+
+	if (flush_has_failed())
+		return -1;
 
 	if (raw_serialize_mam(&buf, &total) < 0)
 		return -1;

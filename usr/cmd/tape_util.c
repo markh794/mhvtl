@@ -290,7 +290,7 @@ static int write_tape(char *source_file, uint32_t block_size, char *compression,
 	int				fd = -1;
 	int				rc = 0;
 	int				retval;
-	size_t			count = 1;
+	ssize_t			count = 1;
 	struct scsi_cmd cmd;
 	struct mhvtl_ds ds;
 	void (*drive_init)(struct lu_phy_attr *) = init_default_ssc;
@@ -347,15 +347,26 @@ static int write_tape(char *source_file, uint32_t block_size, char *compression,
 			if (retval < count) {
 				if (sense[2] == (VOLUME_OVERFLOW | SD_EOM) && sense[13] == E_EOM) {
 					printf("No space left on media, hit EOM while writing\n");
+					rc = -ENOSPC;
 				} else {
 					printf("Tried to write %d, only succeeded in writing %d, SAM status: 0x%02x 0x%02x 0x%02x\n",
 						   block_size, retval, sense[2], sense[12], sense[13]);
+					rc = -EIO;
 				}
-				break;
+				goto abort;
 			}
 		}
 	}
-	write_filemarks(1, sam_stat);
+	if (count < 0) {
+		printf("Reading %s failed: %s\n", source_file, strerror(errno));
+		rc = -EIO;
+		goto abort;
+	}
+	if (write_filemarks(1, sam_stat)) {
+		printf("Writing the filemark failed, SAM status: 0x%02x 0x%02x 0x%02x\n",
+			   sense[2], sense[12], sense[13]);
+		rc = -EIO;
+	}
 
 abort:
 	close(fd);
@@ -630,7 +641,7 @@ int main(int argc, char *argv[]) {
 			if (sscanf(b, "Library: %d CHANNEL:", &indx) == 1) {
 				find_media_home_directory(NULL, indx);
 				rc = load_tape(pcl, &sam_stat);
-				if (!rc)
+				if (rc != 3) /* found: loaded, or does not load */
 					break;
 			}
 		}
@@ -655,7 +666,8 @@ int main(int argc, char *argv[]) {
 		}
 		unload_tape(&sam_stat);
 	} else if (dump_tape == 2) {
-		write_tape(source_file, block_size, compression, &sam_stat);
+		if (write_tape(source_file, block_size, compression, &sam_stat))
+			exit(1);
 	}
 
 	return 0;
