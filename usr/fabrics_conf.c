@@ -512,11 +512,22 @@ const struct fab_auth *fab_initiator_auth(const struct fab_target *t, int i)
 	return auth_set(&t->initiator_auth[i]) ? &t->initiator_auth[i] : &t->auth;
 }
 
-/* Whether some initiator falls back to the record's CHAP lines */
+int fab_target_chap(const struct fab_target *t)
+{
+	/* Every initiator has CHAP or none has (check_target()) */
+	return (t->n_initiators ? fab_initiator_auth(t, 0) : &t->auth)->name[0] != '\0';
+}
+
+/*
+ * Whether the record's CHAP lines are in use: some initiator falls back to
+ * them, or demo mode authenticates unlisted initiators with them
+ */
 static int record_auth_used(const struct fab_target *t)
 {
 	int k;
 
+	if (t->demo_mode)
+		return 1;
 	for (k = 0; k < t->n_initiators; k++)
 		if (!auth_set(&t->initiator_auth[k]))
 			return 1;
@@ -567,6 +578,13 @@ static int check_target(const struct fab_target *t, char *errbuf, size_t errlen)
 			"target %ld: initiator %s has CHAP and %s has none; give every initiator CHAP or none",
 			t->id, t->initiators[with],
 			t->initiators[with == k ? 0 : k]);
+		return -1;
+	}
+	/* Demo mode logs unlisted initiators in with the record's CHAP */
+	if (t->demo_mode && fab_target_chap(t) && !t->auth.name[0]) {
+		set_err(errbuf, errlen, t->line,
+			"target %ld: demo mode with CHAP needs the record's CHAP name and secret for initiators that are not listed",
+			t->id);
 		return -1;
 	}
 	return 0;
