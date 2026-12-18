@@ -121,8 +121,6 @@ static int load(const char *conf_path, const char *dev_path,
 
 	/* No ACL means no access: the target is not exported at all */
 	for (i = n = 0; i < conf->n_targets; i++) {
-		const struct fab_auth *a = &conf->targets[i].auth;
-
 		if ((!conf->targets[i].n_initiators) && (!conf->targets[i].demo_mode)) {
 			if (!quiet)
 				fprintf(stderr,
@@ -132,7 +130,8 @@ static int load(const char *conf_path, const char *dev_path,
 		}
 		if (conf->targets[i].demo_mode) {
 			if (!quiet) {
-				int hasauth = (a->name[0] || a->mutual_name[0]);
+				/* As apply sets the TPG's authentication */
+				int hasauth = fab_target_chap(&conf->targets[i]);
 				fprintf(stderr,
 					"%s: iSCSI target %ld is in demo mode and is discoverable/usable by ANY initiator!%s",
 					conf_path, conf->targets[i].id, hasauth ? "\n" : "");

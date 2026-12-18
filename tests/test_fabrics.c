@@ -443,6 +443,13 @@ void test_warn_short_secret(void)
 		     " Initiator name: iqn.2024-01.x:y\n"
 		     "  Initiator CHAP name: a\n  Initiator CHAP secret: abcdefghijklmnop\n");
 	TEST_CHECK_(strstr(w, "shorter") == NULL, "unused record secret: %s", w);
+	/* Demo mode authenticates unlisted initiators with it */
+	w = warnings("iSCSI:\niSCSI target: 10\n Demo mode: yes\n"
+		     " CHAP name: r\n CHAP secret: abcdefghijklm\n"
+		     " Initiator name: iqn.2024-01.x:y\n"
+		     "  Initiator CHAP name: a\n  Initiator CHAP secret: abcdefghijklmnop\n");
+	TEST_CHECK_(strstr(w, "target 10: CHAP secret shorter") != NULL,
+		    "demo mode record secret: %s", w);
 }
 
 /* A family with portals but no Allowed network gets only local connections */
@@ -559,6 +566,44 @@ void test_per_initiator_chap_errors(void)
 			  "  Initiator mutual CHAP name: t\n"
 			  "  Initiator mutual CHAP secret: rrrrrrrrrrrrrrrr\n",
 			  &conf, err, sizeof(err)) == 0, "%s", err);
+}
+
+/* LIO authenticates demo mode (dynamic) sessions with the TPG's auth/ */
+void test_demo_mode_chap(void)
+{
+	char *w;
+
+	expect_error("iSCSI:\n"
+		     "iSCSI target: 10\n Demo mode: yes\n"
+		     " CHAP name: r\n CHAP secret: rrrrrrrrrrrr\n"
+		     " Initiator name: iqn.2024-01.x:a\n"
+		     "  Initiator CHAP name: a\n  Initiator CHAP secret: aaaaaaaaaaaaaaaa\n"
+		     "  Initiator mutual CHAP name: t\n"
+		     "  Initiator mutual CHAP secret: rrrrrrrrrrrr\n",
+		     "demo mode record secret is an initiator's mutual secret");
+	TEST_CHECK_(strstr(err, "one secret must not authenticate both") != NULL,
+		    "error: %s", err);
+	expect_error("iSCSI:\n"
+		     "iSCSI target: 10\n Demo mode: yes\n"
+		     " Initiator name: iqn.2024-01.x:a\n"
+		     "  Initiator CHAP name: a\n  Initiator CHAP secret: aaaaaaaaaaaaaaaa\n",
+		     "demo mode, initiator CHAP, no record CHAP");
+	TEST_CHECK_(strstr(err, "line 2: target 10: demo mode with CHAP needs the record's CHAP") != NULL,
+		    "error: %s", err);
+	TEST_CHECK_(parse("iSCSI:\n"
+			  "iSCSI target: 10\n Demo mode: yes\n"
+			  " CHAP name: r\n CHAP secret: rrrrrrrrrrrrrrrr\n"
+			  " Initiator name: iqn.2024-01.x:a\n"
+			  "  Initiator CHAP name: a\n  Initiator CHAP secret: aaaaaaaaaaaaaaaa\n"
+			  " Initiator name: iqn.2024-01.x:b\n",
+			  &conf, err, sizeof(err)) == 0, "%s", err);
+	TEST_CHECK(fab_target_chap(&conf.targets[0]));
+	w = warnings("iSCSI:\niSCSI target: 10\n Demo mode: yes\n"
+		     " Initiator name: iqn.2024-01.x:y\n");
+	TEST_CHECK(!fab_target_chap(&conf.targets[0]));
+	TEST_CHECK_(strstr(w, "target 10 has no CHAP") != NULL, "warnings: %s", w);
+	w = warnings("iSCSI:\niSCSI target: 10\n Demo mode: yes\n");
+	TEST_CHECK_(strstr(w, "CHAP") == NULL, "warnings: %s", w);
 }
 
 void test_warn_no_chap(void)
@@ -1021,6 +1066,49 @@ void test_apply_builds_tree_demo(void)
 	/* Backstores belong to the handler and stay */
 	TEST_CHECK(exists("core/user_0/lib10%s%s", "", ""));
 	TEST_CHECK(access(state, F_OK) != 0);
+	fake_teardown();
+}
+
+/* Demo mode with the record's CHAP and an initiator's own: unlisted
+ * initiators authenticate with the record's lines in the TPG auth/ group,
+ * the listed one with its own in its ACL. */
+void test_apply_demo_initiator_chap(void)
+{
+	const char *s =
+		"iSCSI:\n"
+		" Base name: " BASE "\n"
+		"iSCSI target: 10\n"
+		" Demo mode: yes\n"
+		" CHAP name: demo\n"
+		" CHAP secret: dddddddddddddddd\n"
+		" Initiator name: " I1 "\n"
+		"  Initiator CHAP name: pbs1\n"
+		"  Initiator CHAP secret: 1111111111111111\n"
+		"  Initiator mutual CHAP name: vtl\n"
+		"  Initiator mutual CHAP secret: mmmmmmmmmmmmmmmm\n";
+
+	fake_setup();
+	TEST_ASSERT_(plan(s, &conf, err, sizeof(err)) == 0, "%s", err);
+	TEST_ASSERT_(fab_apply(&fabric_iscsi, &conf, err, sizeof(err)) == 0,
+		     "%s", err);
+	TEST_CHECK(!strcmp(read_file("iscsi/%s/tpgt_1/attrib/generate_node_acls%s",
+				     W10, ""), "1"));
+	TEST_CHECK(!strcmp(read_file("iscsi/%s/tpgt_1/attrib/authentication%s",
+				     W10, ""), "1"));
+	TEST_CHECK(!strcmp(read_file("iscsi/%s/tpgt_1/param/AuthMethod%s",
+				     W10, ""), "CHAP"));
+	TEST_CHECK(!strcmp(read_file("iscsi/%s/tpgt_1/auth/userid%s",
+				     W10, ""), "demo"));
+	TEST_CHECK(!strcmp(read_file("iscsi/%s/tpgt_1/auth/password%s",
+				     W10, ""), "dddddddddddddddd"));
+	TEST_CHECK(!strcmp(read_file("iscsi/%s/tpgt_1/auth/userid_mutual%s",
+				     W10, ""), "NULL"));
+	TEST_CHECK(!strcmp(read_file("iscsi/%s/tpgt_1/acls/%s/auth/userid",
+				     W10, I1), "pbs1"));
+	TEST_CHECK(!strcmp(read_file("iscsi/%s/tpgt_1/acls/%s/auth/password",
+				     W10, I1), "1111111111111111"));
+	TEST_CHECK(!strcmp(read_file("iscsi/%s/tpgt_1/acls/%s/auth/password_mutual",
+				     W10, I1), "mmmmmmmmmmmmmmmm"));
 	fake_teardown();
 }
 
@@ -1720,6 +1808,7 @@ TEST_LIST = {
 	{ "warn_allowed_network", test_warn_allowed_network },
 	{ "per_initiator_chap", test_per_initiator_chap },
 	{ "per_initiator_chap_errors", test_per_initiator_chap_errors },
+	{ "demo_mode_chap", test_demo_mode_chap },
 	{ "warn_no_chap", test_warn_no_chap },
 	{ "warn_shared_secret", test_warn_shared_secret },
 	{ "plan_library", test_plan_library },
@@ -1728,6 +1817,7 @@ TEST_LIST = {
 	{ "device_lun", test_device_lun },
 	{ "apply_builds_tree", test_apply_builds_tree },
 	{ "apply_builds_tree_demo", test_apply_builds_tree_demo },
+	{ "apply_demo_initiator_chap", test_apply_demo_initiator_chap },
 	{ "apply_per_initiator_chap", test_apply_per_initiator_chap },
 	{ "apply_reconciles", test_apply_reconciles },
 	{ "apply_prunes_lun", test_apply_prunes_lun },

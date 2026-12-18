@@ -1454,9 +1454,7 @@ static int iscsi_apply_tpg(const char *tpg, const struct fab_target *t)
 	};
 	char	p[PATHLEN];
 	size_t	i;
-	/* Every initiator has CHAP or none has (check_target()) */
-	int	chap = (t->n_initiators ? fab_initiator_auth(t, 0) :
-			&t->auth)->name[0] != '\0';
+	int	chap = fab_target_chap(t);
 
 	for (i = 0; i < sizeof(attrs) / sizeof(attrs[0]); i++)
 		if (mkpath(p, "%s/%s", tpg, attrs[i].attr) ||

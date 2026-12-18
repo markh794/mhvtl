@@ -71,6 +71,9 @@ record's CHAP secret (RFC 7143 section 9.2.1).
 An optional setting (default: \fIno\fR). If \fIyes\fR then the target switches
 into \fBdemo mode\fR, where \fBANY\fR initiator can discover and use that target.
 CHAP authentication still applies in demo mode, if configured.
+Initiators that are not listed use the record's \fBCHAP\fR and
+\fBMutual CHAP\fR fields, so a demo mode record whose initiators have CHAP
+needs those fields too.
 .TP
 .BI "Initiator CHAP name: " name ", Initiator CHAP secret: " secret
 .TQ

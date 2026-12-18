@@ -101,6 +101,9 @@ int fab_conf_parse(FILE *fp, struct fab_conf *conf, char *errbuf, size_t errlen)
 /* The CHAP credentials of initiator i of t: its own, else the record's */
 const struct fab_auth *fab_initiator_auth(const struct fab_target *t, int i);
 
+/* Whether t's target portal group requires CHAP: LIO sets it per TPG */
+int fab_target_chap(const struct fab_target *t);
+
 /* Write warnings about a parsed configuration to out, prefixed by path */
 void fab_conf_warn(const struct fab_conf *conf, FILE *out, const char *path);
 
