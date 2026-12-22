@@ -54,6 +54,7 @@
 #include <linux/init.h>
 #include <linux/moduleparam.h>
 #include <linux/slab.h>
+#include <linux/completion.h>
 #include <asm/uaccess.h>
 
 #include <linux/blkdev.h>
@@ -222,11 +223,17 @@ struct mhvtl_lu_info {
 	spinlock_t			   sdev_lock;
 	/* Set by sdev_destroy under sdev_lock; see mhvtl_add_device() */
 	int					   destroyed;
+	/* Completed when mhvtl_add_device() is done with the unit */
+	struct completion	   added;
 
 	char reset;
 
 	struct list_head cmd_list; /* list of outstanding cmds for this lu */
 	spinlock_t		 cmd_list_lock;
+	/* Set under cmd_list_lock once the daemon is leaving or gone: from then
+	 * on commands fail instead of being queued.
+	 */
+	int offline;
 
 	/* This unit's share of mhvtl_busy_count; see the ownership rule */
 	atomic_t busy_count;
@@ -238,6 +245,13 @@ struct mhvtl_lu_info {
 };
 
 static struct mhvtl_lu_info *devp[DEF_MAX_MINOR_NO];
+
+/* One open file per minor. vtltape and vtllibrary already open their node
+ * with O_EXCL; enforcing it here means the file mhvtl_release() sees is the
+ * daemon's, so another process opening and closing the node can't remove the
+ * unit under it, or poll commands off it.
+ */
+static DECLARE_BITMAP(mhvtl_minor_open, DEF_MAX_MINOR_NO);
 
 struct mhvtl_hba_info {
 	struct list_head  hba_sibling; /* List of adapters */
@@ -625,6 +639,11 @@ static int mhvtl_q_cmd(struct scsi_cmnd		*scp,
 	 * and the daemon cannot complete and free it before add_timer() runs.
 	 */
 	spin_lock_irqsave(&lu->cmd_list_lock, iflags);
+	if (lu->offline) {
+		spin_unlock_irqrestore(&lu->cmd_list_lock, iflags);
+		kfree(sqcp);
+		return DID_NO_CONNECT << 16;
+	}
 	list_add_tail(&sqcp->queued_sibling, &lu->cmd_list);
 	add_timer(&sqcp->cmnd_timer);
 	spin_unlock_irqrestore(&lu->cmd_list_lock, iflags);
@@ -981,10 +1000,16 @@ static int mhvtl_sdev_alloc(struct scsi_device *sdp) {
 	}
 
 	list_for_each_entry(lu, &mhvtl_hba->lu_list, lu_sibling) {
-		if ((lu->channel == sdp->channel) &&
+		/* Not a left-over unit, see the end of mhvtl_release() */
+		if ((devp[lu->minor] == lu) &&
+			(lu->channel == sdp->channel) &&
 			(lu->target == sdp->id) &&
 			(lu->lun == sdp->lun)) {
 			pr_debug("line %d found matching lu\n", __LINE__);
+			/* From here on sdev_destroy() cleans up the unit, also
+			 * when the probe fails.
+			 */
+			sdp->hostdata = lu;
 			return 0;
 		}
 	}
@@ -1223,7 +1248,8 @@ static int mhvtl_cmnd_timed_out(struct scsi_cmnd *sc) {
 #endif
 }
 
-/* Complete every command still outstanding on this logical unit.
+/* Complete every command still outstanding on this logical unit, and fail
+ * those that still arrive.
  *
  * A removal that simply unlinks the unit strands its commands: the daemon can
  * no longer be asked for a response, so nothing but the expiry timer would
@@ -1231,9 +1257,9 @@ static int mhvtl_cmnd_timed_out(struct scsi_cmnd *sc) {
  * queue to drain in uninterruptible sleep.
  *
  * A command a daemon is copying data for is left to that ioctl, and this
- * waits for the copy before looking again. Release can run while a daemon
- * is mid-copy, since any close of the device node calls it and it does not
- * take ioctl_mutex. It may sleep, so callers must not hold a spinlock.
+ * waits for the copy before looking again. A removal can run while a daemon
+ * is mid-copy, since neither release nor VTL_REMOVE_LU takes ioctl_mutex.
+ * It may sleep, so callers must not hold a spinlock.
  */
 static void mhvtl_fail_queued_cmnds(struct mhvtl_lu_info *lu) {
 	struct mhvtl_queued_cmd *sqcp, *n;
@@ -1244,6 +1270,7 @@ static void mhvtl_fail_queued_cmnds(struct mhvtl_lu_info *lu) {
 	do {
 		busy = 0;
 		spin_lock_irqsave(&lu->cmd_list_lock, iflags);
+		lu->offline = 1;
 		list_for_each_entry_safe(sqcp, n, &lu->cmd_list, queued_sibling) {
 			if (sqcp->busy) {
 				busy = 1;
@@ -1273,6 +1300,30 @@ static void mhvtl_fail_queued_cmnds(struct mhvtl_lu_info *lu) {
 		if (busy)
 			wait_event(mhvtl_busy_wq, !mhvtl_lu_busy(lu));
 	} while (busy);
+}
+
+/* Removes a unit whose daemon is leaving or gone. The caller holds a
+ * reference on lu, but no lock that another daemon may wait for: this waits
+ * for the host's scan mutex, see mhvtl_c_ioctl().
+ */
+static void mhvtl_lu_remove(struct mhvtl_lu_info *lu) {
+	struct scsi_device *sdev;
+
+	/* Also ends the probe if the unit is still being added: nobody would
+	 * answer its commands any more.
+	 */
+	mhvtl_fail_queued_cmnds(lu);
+	wait_for_completion(&lu->added);
+
+	/* Ownership rule, see mhvtl_sdev_destroy() */
+	spin_lock(&lu->sdev_lock);
+	sdev	 = lu->sdev;
+	lu->sdev = NULL;
+	spin_unlock(&lu->sdev_lock);
+	if (sdev) {
+		scsi_remove_device(sdev);
+		scsi_device_put(sdev);
+	}
 }
 
 /* Completes every queued command with 'result'.
@@ -1408,6 +1459,8 @@ static int mhvtl_add_device(unsigned int minor, struct mhvtl_ctl *ctl) {
 	lu->sdev_lock	  = SPIN_LOCK_UNLOCKED;
 #endif
 
+	init_completion(&lu->added);
+
 	/* List of queued SCSI op codes associated with this device */
 	INIT_LIST_HEAD(&lu->cmd_list);
 
@@ -1415,6 +1468,15 @@ static int mhvtl_add_device(unsigned int minor, struct mhvtl_ctl *ctl) {
 	lu->sense_buff[7] = 0xa;
 
 	spin_lock_irqsave(&mhvtl_hba_list_lock, hba_iflags);
+	if (devp[minor] || !test_bit(minor, mhvtl_minor_open)) {
+		/* Another add_lu was faster, or the daemon is gone already; see
+		 * mhvtl_release()
+		 */
+		spin_unlock_irqrestore(&mhvtl_hba_list_lock, hba_iflags);
+		pr_notice("mhvtl%u is in use or not open, unit not added\n", minor);
+		kfree(lu);
+		return -ENODEV;
+	}
 	devp[minor] = lu;
 	list_add_tail(&lu->lu_sibling, &mhvtl_hba->lu_list);
 	spin_unlock_irqrestore(&mhvtl_hba_list_lock, hba_iflags);
@@ -1446,6 +1508,7 @@ static int mhvtl_add_device(unsigned int minor, struct mhvtl_ctl *ctl) {
 		scsi_device_put(late_sdev);
 		error = -ENODEV;
 	}
+	complete_all(&lu->added);
 	mhvtl_lu_put(lu);
 	return error;
 }
@@ -2075,11 +2138,8 @@ static int mhvtl_remove_lu(unsigned int minor, char __user *arg) {
 	unsigned long hba_iflags;
 	struct mhvtl_ctl	   ctl;
 	struct mhvtl_hba_info *mhvtl_hba;
-	struct mhvtl_lu_info  *lu, *n;
+	struct mhvtl_lu_info  *lu;
 	struct mhvtl_lu_info  *rm_lu = NULL;
-	struct scsi_device	  *baksdev;
-
-	baksdev = NULL;
 
 	if (copy_from_user((u8 *)&ctl, (u8 *)arg, sizeof(ctl)))
 		return -EFAULT;
@@ -2092,57 +2152,22 @@ static int mhvtl_remove_lu(unsigned int minor, char __user *arg) {
 			 ctl.channel, ctl.id, ctl.lun, mhvtl_hba);
 
 	spin_lock_irqsave(&mhvtl_hba_list_lock, hba_iflags);
-	list_for_each_entry_safe(lu, n, &mhvtl_hba->lu_list, lu_sibling) {
+	list_for_each_entry(lu, &mhvtl_hba->lu_list, lu_sibling) {
 		if ((lu->channel == ctl.channel) && (lu->target == ctl.id) &&
 			(lu->lun == ctl.lun)) {
 			pr_debug("line %d found matching lu\n", __LINE__);
-			/* Its outstanding commands are failed below, once this
-			 * lock is dropped: that stops timers and calls into the
-			 * midlayer, neither of which may run under a spinlock
-			 * with interrupts off. The reference keeps the unit alive
-			 * until then.
-			 */
-			if (!rm_lu) {
-				rm_lu = lu;
-				atomic_inc(&lu->refcnt);
-			}
-			/* _init so the later list_del_init() in sdev_destroy(),
-			 * reached through scsi_remove_device() below, does not walk
-			 * poisoned pointers.
-			 */
-			list_del_init(&lu->lu_sibling);
-			devp[lu->minor] = NULL;
-
-			/* Ownership rule for the reference __scsi_add_device()
-			 * returned: whoever clears lu->sdev under sdev_lock owns the
-			 * matching scsi_device_put(). Clearing it here stops the
-			 * release path putting the same reference a second time.
-			 */
-			spin_lock(&lu->sdev_lock);
-			if (lu->sdev) {
-				baksdev	 = lu->sdev;
-				lu->sdev = NULL;
-				spin_unlock(&lu->sdev_lock);
-				break;
-			}
-			spin_unlock(&lu->sdev_lock);
+			/* Pin it: the lock is dropped before it is used below */
+			rm_lu = lu;
+			atomic_inc(&lu->refcnt);
+			break;
 		}
 	}
 	spin_unlock_irqrestore(&mhvtl_hba_list_lock, hba_iflags);
 
-	/* Fail anything still outstanding before removing the device, so
-	 * scsi_remove_device() has a queue that can actually drain.
-	 */
 	if (rm_lu) {
-		mhvtl_fail_queued_cmnds(rm_lu);
+		mhvtl_lu_remove(rm_lu);
 		mhvtl_lu_put(rm_lu);
 	}
-
-	if (baksdev) {
-		scsi_remove_device(baksdev);
-		scsi_device_put(baksdev);
-	}
-
 	return 0;
 }
 
@@ -2235,17 +2260,9 @@ static int mhvtl_c_ioctl_bkl(struct inode *inode, struct file *file,
 	return ret;
 }
 
-/* One open file per minor. vtltape and vtllibrary already open their node
- * with O_EXCL; enforcing it here means the file mhvtl_release() sees is the
- * daemon's, so another process opening and closing the node can't remove the
- * unit under it, or poll commands off it.
- */
-static DECLARE_BITMAP(mhvtl_minor_open, DEF_MAX_MINOR_NO);
-
 static int mhvtl_release(struct inode *inode, struct file *filp) {
 	unsigned int		  minor = iminor(inode);
 	struct mhvtl_lu_info *lu;
-	struct scsi_device	 *sdev = NULL;
 	unsigned long		  hba_iflags;
 
 	pr_debug("lu for minor %u Release\n", minor);
@@ -2263,31 +2280,36 @@ static int mhvtl_release(struct inode *inode, struct file *filp) {
 	 */
 	spin_lock_irqsave(&mhvtl_hba_list_lock, hba_iflags);
 	lu = devp[minor];
-	if (lu) {
+	if (lu)
 		/* Pin it: the lock is dropped before it is used below */
 		atomic_inc(&lu->refcnt);
-		spin_lock(&lu->sdev_lock);
-		sdev	 = lu->sdev;
-		lu->sdev = NULL;
-		spin_unlock(&lu->sdev_lock);
-	}
+	else
+		/* Under the lock, so an add_lu still on its way for this daemon
+		 * either has its unit in devp[] by now or finds the minor closed.
+		 */
+		clear_bit_unlock(minor, mhvtl_minor_open);
 	spin_unlock_irqrestore(&mhvtl_hba_list_lock, hba_iflags);
+	if (!lu)
+		return 0;
 
-	if (sdev) {
-		pr_debug("minor %u closed with its lu still registered"
-				 " - removing it\n",
-				 minor);
-		mhvtl_fail_queued_cmnds(lu);
-		scsi_remove_device(sdev);
-		scsi_device_put(sdev);
-	}
-	if (lu)
-		mhvtl_lu_put(lu);
+	pr_debug("minor %u closed with its lu still registered"
+			 " - removing it\n",
+			 minor);
+	mhvtl_lu_remove(lu);
 
+	spin_lock_irqsave(&mhvtl_hba_list_lock, hba_iflags);
+	/* Still set if the unit never got a scsi_device of its own: allocating
+	 * it failed, or another unit has the same address. Such a unit stays on
+	 * lu_list until mhvtl_driver_remove().
+	 */
+	if (devp[minor] == lu)
+		devp[minor] = NULL;
 	/* Only now, so a new daemon can't open the node and find the old
 	 * unit still registered while it is being removed.
 	 */
 	clear_bit_unlock(minor, mhvtl_minor_open);
+	spin_unlock_irqrestore(&mhvtl_hba_list_lock, hba_iflags);
+	mhvtl_lu_put(lu);
 	return 0;
 }
 
