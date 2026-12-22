@@ -657,6 +657,32 @@ static void volstat_personality(uint8_t *field, size_t field_len) {
 	volstat_ascii(field, field_len, (uint8_t *)s, strlen(s));
 }
 
+/* A count for a two byte parameter, which stops at its largest value */
+static uint16_t error_count16(uint32_t count) {
+	return count > UINT16_MAX ? UINT16_MAX : count;
+}
+
+/* Count a medium error reported to the initiator: on the cartridge, for the
+ * volume totals of pages 17h and 30h, and in the drive.
+ */
+void count_medium_error(enum medium_error error) {
+	uint32_t total = get_unaligned_be32(&mam.medium_errors[error]);
+
+	if (total < UINT32_MAX)
+		put_unaligned_be32(total + 1, &mam.medium_errors[error]);
+	if (lu_ssc.load_errors[error] < UINT32_MAX)
+		lu_ssc.load_errors[error]++;
+	if (lu_ssc.counter_errors[error] < UINT32_MAX)
+		lu_ssc.counter_errors[error]++;
+}
+
+/* The Write (02h) or Read (03h) Error Counter page */
+void update_ErrorCounter(struct ErrorCounter_pg *pg, enum medium_error unrecovered,
+						 enum medium_error recovered) {
+	put_unaligned_be32(lu_ssc.counter_errors[recovered], &pg->totalErrorsCorrected);
+	put_unaligned_be32(lu_ssc.counter_errors[unrecovered], &pg->uncorrectedErrors);
+}
+
 /* Rewriting the page with the real number of partitions.
  * Returns the total packed page size in bytes. */
 size_t update_VolumeStatistics(struct VolumeStatistics_pg *pg, struct priv_lu_ssc *lu_priv) {
@@ -696,6 +722,22 @@ size_t update_VolumeStatistics(struct VolumeStatistics_pg *pg, struct priv_lu_ss
 					   &pg->LifetimeMBWritten);
 	put_unaligned_be64(volstat_megabytes(get_unaligned_be64(&mam.ReadInMediumLife) + lu_priv->bytesRead_I),
 					   &pg->LifetimeMBRead);
+
+	/* Medium errors: the totals from the MAM, where each is counted as it
+	 * happens, the last-mount figures from the drive.
+	 */
+	put_unaligned_be32(get_unaligned_be32(&mam.medium_errors[MEDIUM_ERROR_WRITE_RECOVERED]),
+					   &pg->RecoveredWriteDataErrors);
+	put_unaligned_be16(error_count16(get_unaligned_be32(&mam.medium_errors[MEDIUM_ERROR_WRITE_UNRECOVERED])),
+					   &pg->UnrecoveredWriteDataErrors);
+	put_unaligned_be32(get_unaligned_be32(&mam.medium_errors[MEDIUM_ERROR_READ_RECOVERED]),
+					   &pg->RecoveredReadErrors);
+	put_unaligned_be16(error_count16(get_unaligned_be32(&mam.medium_errors[MEDIUM_ERROR_READ_UNRECOVERED])),
+					   &pg->UnrecoveredReadErrors);
+	put_unaligned_be16(error_count16(lu_priv->load_errors[MEDIUM_ERROR_WRITE_UNRECOVERED]),
+					   &pg->LastMountUnrecoveredWriteErrors);
+	put_unaligned_be16(error_count16(lu_priv->load_errors[MEDIUM_ERROR_READ_UNRECOVERED]),
+					   &pg->LastMountUnrecoveredReadErrors);
 
 	/* How well this load compressed, in each direction. These are per load,
 	 * not per lifetime, so they come from the drive's live counters only and
@@ -916,6 +958,15 @@ void update_TapeUsage(struct TapeUsage_pg *b) {
 	put_unaligned_be32(load_count, &b->volumeMounts);
 
 	put_unaligned_be64(datasets, &b->volumeDatasetsWritten);
+
+	put_unaligned_be32(get_unaligned_be32(&mam.medium_errors[MEDIUM_ERROR_WRITE_RECOVERED]),
+					   &b->volWriteRetries);
+	put_unaligned_be16(error_count16(get_unaligned_be32(&mam.medium_errors[MEDIUM_ERROR_WRITE_UNRECOVERED])),
+					   &b->volWritePerms);
+	put_unaligned_be32(get_unaligned_be32(&mam.medium_errors[MEDIUM_ERROR_READ_RECOVERED]),
+					   &b->volReadRetries);
+	put_unaligned_be16(error_count16(get_unaligned_be32(&mam.medium_errors[MEDIUM_ERROR_READ_UNRECOVERED])),
+					   &b->volReadPerms);
 }
 
 /*

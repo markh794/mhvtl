@@ -1532,6 +1532,8 @@ int loadTape(char *PCL, uint8_t *sam_stat) {
 	lu_ssc.bytesWritten_M = 0; /* Global - Bytes written this load */
 	lu_ssc.bytesRead_I	  = 0; /* Global - Bytes read this load */
 	lu_ssc.bytesRead_M	  = 0; /* Global - Bytes read this load */
+	memset(lu_ssc.load_errors, 0, sizeof(lu_ssc.load_errors));
+	memset(lu_ssc.counter_errors, 0, sizeof(lu_ssc.counter_errors));
 	lu					  = lu_ssc.pm->lu;
 
 	rc = load_tape(PCL, sam_stat);
@@ -2646,6 +2648,8 @@ static void init_lu_ssc(struct priv_lu_ssc *lu_priv) {
 	lu_priv->bytesRead_M			 = 0;
 	lu_priv->bytesWritten_I			 = 0;
 	lu_priv->bytesWritten_M			 = 0;
+	memset(lu_priv->load_errors, 0, sizeof(lu_priv->load_errors));
+	memset(lu_priv->counter_errors, 0, sizeof(lu_priv->counter_errors));
 	lu_priv->c_pos					 = c_pos;
 	lu_priv->KEY_INSTANCE_COUNTER	 = 0;
 	lu_priv->DECRYPT_MODE			 = 0;

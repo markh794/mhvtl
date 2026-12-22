@@ -95,10 +95,18 @@ written. Injected once;
 of 0 cancels it. Valid for
 .B tape
 only.
+.IP
+The drive counts these errors like its own medium errors, once per failed
+or recovered block: hard ones as unrecovered or uncorrected errors, soft ones
+as recovered or corrected errors, in the LOG SENSE pages 02h (writes), 03h
+(reads), 17h and 30h. The totals in 17h and 30h stay with the cartridge; 02h,
+03h and the last mount values of 17h start at 0 with each load. A hard error
+also sets TapeAlert flags.
 .IP "inject bad_data n"
 Overwrite the data of the block which brings the data read from now on to
 .B n
-bytes with the pattern 0xdeadbeef, and return it without an error.
+bytes with the pattern 0xdeadbeef, and return it without an error; no
+counter changes.
 Injected once;
 .B n
 of 0 cancels it. Valid for

@@ -301,7 +301,23 @@ enum MHVTL_attribute_idx {
 	MAM_MHVTL_GCM_SALT,
 	MAM_MHVTL_GCM_NONCE_LIMIT,
 
+	/* Medium errors over the life of the cartridge */
+	MAM_MHVTL_WRITE_UNRECOVERED,
+	MAM_MHVTL_WRITE_RECOVERED,
+	MAM_MHVTL_READ_UNRECOVERED,
+	MAM_MHVTL_READ_RECOVERED,
+
 	MAM_MHVTL_ATTRIBUTE_END,
+};
+
+/* The medium errors a drive counts, see count_medium_error() */
+enum medium_error {
+	MEDIUM_ERROR_WRITE_UNRECOVERED,
+	MEDIUM_ERROR_WRITE_RECOVERED,
+	MEDIUM_ERROR_READ_UNRECOVERED,
+	MEDIUM_ERROR_READ_RECOVERED,
+
+	MEDIUM_ERROR_END,
 };
 
 struct MAM_attr {
@@ -408,6 +424,9 @@ struct MAM {
 	 * reserved. A drive takes counter values below it only. */
 	uint8_t	 gcm_salt[32];
 	uint64_t gcm_nonce_limit;
+
+	/* Errors over the life of the cartridge, big-endian, by enum medium_error */
+	uint32_t medium_errors[MEDIUM_ERROR_END];
 };
 
 #define MAM_FLAGS_ENCRYPTION_FORMAT	  0x0001

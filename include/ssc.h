@@ -186,6 +186,10 @@ struct priv_lu_ssc {
 	uint64_t bytesWritten_M;		/* Bytes written to media (compressed) */
 	uint64_t bytesWritten_I;		/* Bytes recevied from initiator */
 
+	/* Medium errors, by enum medium_error */
+	uint32_t load_errors[MEDIUM_ERROR_END];	   /* Since the cartridge was loaded */
+	uint32_t counter_errors[MEDIUM_ERROR_END]; /* Since the load, or a reset by LOG SELECT */
+
 	/* Allow to insert delays into op codes */
 	int delay_load;
 	int delay_unload;

@@ -186,6 +186,7 @@ uint8_t ssc_log_select(struct scsi_cmd *cmd) {
 			lu_priv->bytesRead_M	= 0;
 			lu_priv->bytesWritten_I = 0;
 			lu_priv->bytesWritten_M = 0;
+			memset(lu_priv->counter_errors, 0, sizeof(lu_priv->counter_errors));
 			break;
 		}
 	}
@@ -213,6 +214,11 @@ static int transfer_fits(struct scsi_cmd *cmd, uint32_t block_bytes, int count) 
 	cmd->dbuf_p->sz = 0;
 	sam_illegal_request(E_INVALID_FIELD_IN_CDB, &sd, &cmd->dbuf_p->sam_stat);
 	return 0;
+}
+
+/* Whether the command ends with MEDIUM ERROR, as far as it has got */
+static int is_medium_error(uint8_t sam_stat) {
+	return sam_stat == SAM_STAT_CHECK_CONDITION && (sense[2] & 0x0f) == MEDIUM_ERROR;
 }
 
 uint8_t complete_read_6(struct scsi_cmd *cmd, int sz, int count) {
@@ -261,6 +267,10 @@ uint8_t complete_read_6(struct scsi_cmd *cmd, int sz, int count) {
 		/* If LBP Read bit is set, pass through the LBP_method 0: off, 1 RS-CRC, 2 CRC32C */
 		lbp_method = (lu_priv->LBP_R) ? lu_priv->LBP_method : 0;
 		retval	   = readBlock(buf, sz, cdb[1] & SILI, lbp_method, sam_stat);
+		if (!retval && is_medium_error(*sam_stat)) {
+			count_medium_error(MEDIUM_ERROR_READ_UNRECOVERED);
+			set_TapeAlert(TA_HARD | TA_READ);
+		}
 		if (!retval && fixed) {
 			/* Fixed block read hack:
 			 *
@@ -2132,7 +2142,8 @@ uint8_t ssc_write_filemarks(struct scsi_cmd *cmd) {
 	 */
 	if (!count && mam.MediumType == MEDIA_TYPE_WORM &&
 		get_tape_load_status() == TAPE_LOADED) {
-		write_filemarks(count, sam_stat);
+		if (write_filemarks(count, sam_stat) && is_medium_error(*sam_stat))
+			count_medium_error(MEDIUM_ERROR_WRITE_UNRECOVERED);
 		return *sam_stat;
 	}
 
@@ -2146,8 +2157,11 @@ uint8_t ssc_write_filemarks(struct scsi_cmd *cmd) {
 	if (count) /* A count of zero is a buffer flush, not a change of content */
 		update_volume_change_reference(lu_priv, sam_stat);
 
-	if (write_filemarks(count, sam_stat))
-		return *sam_stat;	/* MEDIUM ERROR, already set */
+	if (write_filemarks(count, sam_stat)) {
+		if (is_medium_error(*sam_stat))
+			count_medium_error(MEDIUM_ERROR_WRITE_UNRECOVERED);
+		return *sam_stat;	/* already set, with the sense */
+	}
 	if (count) {
 		if (current_tape_offset() >=
 			medium_partition_capacity(lu, c_pos->partition_id)) {
@@ -2203,8 +2217,18 @@ uint8_t ssc_log_sense(struct scsi_cmd *cmd) {
 
 	switch (page) {
 	case SUPPORTED_LOG_PAGES:
+		break;
+
 	case WRITE_ERROR_COUNTER:
+		update_ErrorCounter((struct ErrorCounter_pg *)buf,
+							MEDIUM_ERROR_WRITE_UNRECOVERED,
+							MEDIUM_ERROR_WRITE_RECOVERED);
+		break;
+
 	case READ_ERROR_COUNTER:
+		update_ErrorCounter((struct ErrorCounter_pg *)buf,
+							MEDIUM_ERROR_READ_UNRECOVERED,
+							MEDIUM_ERROR_READ_RECOVERED);
 		break;
 
 	case SEQUENTIAL_ACCESS_DEVICE:
