@@ -107,17 +107,6 @@ else
 fi >> "${output}"
 
 #
-# check for DEFINE_SEMAPHORE() taking an argument or not
-#
-if grep -q 'DEFINE_SEMAPHORE(_name, _n)' "${hdrs}/linux/semaphore.h"; then
-    echo "#ifndef DEFINE_SEMAPHORE_HAS_NUMERIC_ARG"
-    echo "#define DEFINE_SEMAPHORE_HAS_NUMERIC_ARG"
-    echo "#endif"
-else
-    echo "#undef DEFINE_SEMAPHORE_HAS_NUMERIC_ARG"
-fi >> "${output}"
-
-#
 # check if scsi_host_template argument to scsi_host_alloc
 # is const
 #

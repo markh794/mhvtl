@@ -2071,16 +2071,6 @@ static int send_mhvtl_header(unsigned int minor, char __user *arg) {
 	return ret;
 }
 
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(2, 6, 37)
-#if defined(DEFINE_SEMAPHORE_HAS_NUMERIC_ARG)
-static DEFINE_SEMAPHORE(tmp_mutex, 1);
-#else
-static DEFINE_SEMAPHORE(tmp_mutex);
-#endif /* DEFINE_SEMAPHORE_HAS_NUMERIC_ARG */
-#else
-static DECLARE_MUTEX(tmp_mutex);
-#endif
-
 static int mhvtl_remove_lu(unsigned int minor, char __user *arg) {
 	unsigned long hba_iflags;
 	struct mhvtl_ctl	   ctl;
@@ -2088,27 +2078,15 @@ static int mhvtl_remove_lu(unsigned int minor, char __user *arg) {
 	struct mhvtl_lu_info  *lu, *n;
 	struct mhvtl_lu_info  *rm_lu = NULL;
 	struct scsi_device	  *baksdev;
-	int					   ret = -ENODEV;
 
 	baksdev = NULL;
 
-	/* down() sleeps uninterruptibly, so a teardown that wedges inside
-	 * scsi_remove_device() below would leave every other daemon blocked
-	 * here in D state, unkillable even by SIGKILL.
-	 */
-	if (down_interruptible(&tmp_mutex))
-		return -ERESTARTSYS;
-
-	if (copy_from_user((u8 *)&ctl, (u8 *)arg, sizeof(ctl))) {
-		ret = -EFAULT;
-		goto give_up;
-	}
+	if (copy_from_user((u8 *)&ctl, (u8 *)arg, sizeof(ctl)))
+		return -EFAULT;
 
 	mhvtl_hba = mhvtl_get_hba_entry();
-	if (!mhvtl_hba) {
-		ret = 0;
-		goto give_up;
-	}
+	if (!mhvtl_hba)
+		return 0;
 
 	pr_debug("ioctl to remove device <c t l> <%02d %02d %02d>, hba: %p\n",
 			 ctl.channel, ctl.id, ctl.lun, mhvtl_hba);
@@ -2165,11 +2143,7 @@ static int mhvtl_remove_lu(unsigned int minor, char __user *arg) {
 		scsi_device_put(baksdev);
 	}
 
-	ret = 0;
-
-give_up:
-	up(&tmp_mutex);
-	return ret;
+	return 0;
 }
 
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(2, 6, 39)
@@ -2184,6 +2158,13 @@ static long mhvtl_c_ioctl(struct file *file, unsigned int cmd, unsigned long arg
 		pr_err("Unable to obtain inode - inode is null\n");
 		return -ENODEV;
 	}
+
+	/* Not under a lock that all daemons share: scsi_remove_device() waits
+	 * for the host's scan mutex, and the probe of a unit that is being added
+	 * holds that until its daemon has answered the commands.
+	 */
+	if (cmd == VTL_REMOVE_LU)
+		return mhvtl_c_ioctl_bkl(inode, file, cmd, arg);
 
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(2, 6, 39)
 	if (mutex_lock_interruptible(&ioctl_mutex))
