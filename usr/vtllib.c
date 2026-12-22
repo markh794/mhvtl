@@ -189,6 +189,10 @@ void init_mam(struct MAM *mamp) {
 	memset(mamp->gcm_salt, 0, sizeof(mamp->gcm_salt));
 	mamp->gcm_nonce_limit = 0;
 
+	/* Nor may a cartridge from before errors were counted take over the
+	 * counts of the last one */
+	memset(mamp->medium_errors, 0, sizeof(mamp->medium_errors));
+
 	/* Device (0x0000 - 0x03ff) */
 	INIT_MAM_ATTR(0x000, 8, 1, 0, mamp->remaining_capacity, MAM_REMAINING_CAPACITY);
 	INIT_MAM_ATTR(0x001, 8, 1, 0, mamp->max_capacity, MAM_MAX_CAPACITY);
@@ -272,6 +276,11 @@ void init_mam(struct MAM *mamp) {
 
 	INIT_VTL_ATTR(0x11, 32, mamp->gcm_salt, MAM_MHVTL_GCM_SALT);
 	INIT_VTL_ATTR(0x12, 8, mamp->gcm_nonce_limit, MAM_MHVTL_GCM_NONCE_LIMIT);
+
+	INIT_VTL_ATTR(0x13, 4, mamp->medium_errors[MEDIUM_ERROR_WRITE_UNRECOVERED], MAM_MHVTL_WRITE_UNRECOVERED);
+	INIT_VTL_ATTR(0x14, 4, mamp->medium_errors[MEDIUM_ERROR_WRITE_RECOVERED], MAM_MHVTL_WRITE_RECOVERED);
+	INIT_VTL_ATTR(0x15, 4, mamp->medium_errors[MEDIUM_ERROR_READ_UNRECOVERED], MAM_MHVTL_READ_UNRECOVERED);
+	INIT_VTL_ATTR(0x16, 4, mamp->medium_errors[MEDIUM_ERROR_READ_RECOVERED], MAM_MHVTL_READ_RECOVERED);
 }
 
 int get_config(char *buf, conf_file conf, long id) {

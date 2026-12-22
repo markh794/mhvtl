@@ -707,6 +707,7 @@ int readBlock(uint8_t *buf, uint32_t request_sz, int sili, int lbp_method, uint8
 	if (read_error == INJECT_SOFT && *sam_stat == SAM_STAT_GOOD) {
 		MHVTL_LOG("Injecting a recovered read error at block %u", blk_number);
 		sam_recovered_error(E_READ_ERROR, sam_stat);
+		count_medium_error(MEDIUM_ERROR_READ_RECOVERED);
 	}
 
 	return rc;
@@ -1464,6 +1465,10 @@ int writeBlock(struct scsi_cmd *cmd, uint32_t src_sz, uint32_t src_offset) {
 		/* Set 'Read/Write error' TapeAlert flag */
 		uint64_t fg = TA_HARD | TA_WRITE;
 		set_TapeAlert(fg);
+		/* A failed LBP check or compression is a HARDWARE ERROR, not one
+		 * of the medium */
+		if (*sam_stat && (sense[2] & 0x0f) == MEDIUM_ERROR)
+			count_medium_error(MEDIUM_ERROR_WRITE_UNRECOVERED);
 		return 0;
 	}
 
@@ -1509,6 +1514,7 @@ int writeBlock(struct scsi_cmd *cmd, uint32_t src_sz, uint32_t src_offset) {
 		MHVTL_LOG("Injecting a recovered write error at block %u",
 				  c_pos->blk_number - 1);
 		sam_recovered_error(E_WRITE_ERROR, sam_stat);
+		count_medium_error(MEDIUM_ERROR_WRITE_RECOVERED);
 	}
 
 	return src_len;

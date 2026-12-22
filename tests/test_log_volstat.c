@@ -86,6 +86,11 @@ static uint16_t volstat_compression_ratio(uint64_t initiator, uint64_t media) {
 	return (uint16_t)ratio;
 }
 
+/* A count for a two byte parameter - see usr/mhvtl_log.c */
+static uint16_t error_count16(uint32_t count) {
+	return count > UINT16_MAX ? UINT16_MAX : count;
+}
+
 /* Exact copy of update_VolumeStatistics from usr/mhvtl_log.c (after fix) */
 static size_t test_update_VolumeStatistics(struct VolumeStatistics_pg *pg, struct priv_lu_ssc *lu_priv) {
 	uint8_t *header;
@@ -124,6 +129,22 @@ static size_t test_update_VolumeStatistics(struct VolumeStatistics_pg *pg, struc
 					   &pg->LifetimeMBWritten);
 	put_unaligned_be64(volstat_megabytes(get_unaligned_be64(&mam.ReadInMediumLife) + lu_priv->bytesRead_I),
 					   &pg->LifetimeMBRead);
+
+	/* Medium errors: the totals from the MAM, where each is counted as it
+	 * happens, the last-mount figures from the drive.
+	 */
+	put_unaligned_be32(get_unaligned_be32(&mam.medium_errors[MEDIUM_ERROR_WRITE_RECOVERED]),
+					   &pg->RecoveredWriteDataErrors);
+	put_unaligned_be16(error_count16(get_unaligned_be32(&mam.medium_errors[MEDIUM_ERROR_WRITE_UNRECOVERED])),
+					   &pg->UnrecoveredWriteDataErrors);
+	put_unaligned_be32(get_unaligned_be32(&mam.medium_errors[MEDIUM_ERROR_READ_RECOVERED]),
+					   &pg->RecoveredReadErrors);
+	put_unaligned_be16(error_count16(get_unaligned_be32(&mam.medium_errors[MEDIUM_ERROR_READ_UNRECOVERED])),
+					   &pg->UnrecoveredReadErrors);
+	put_unaligned_be16(error_count16(lu_priv->load_errors[MEDIUM_ERROR_WRITE_UNRECOVERED]),
+					   &pg->LastMountUnrecoveredWriteErrors);
+	put_unaligned_be16(error_count16(lu_priv->load_errors[MEDIUM_ERROR_READ_UNRECOVERED]),
+					   &pg->LastMountUnrecoveredReadErrors);
 
 	/* How well this load compressed, in each direction. These are per load,
 	 * not per lifetime, so they come from the drive's live counters only and
@@ -735,6 +756,39 @@ void test_volstat_compression_ratio_idle(void) {
 			 get_unaligned_be16(&pg.LastLoadWriteCompressionRatio));
 }
 
+/*
+ * Medium errors: totals from the MAM, last-mount figures from the drive, and
+ * the two byte parameters stop at FFFFh.
+ */
+void test_volstat_medium_errors(void) {
+	struct VolumeStatistics_pg pg;
+	struct priv_lu_ssc priv;
+
+	memset(&pg, 0, sizeof(pg));
+	memset(&priv, 0, sizeof(priv));
+	memset(&mam, 0, sizeof(mam));
+
+	mam.num_partitions = 1;
+	priv.capacity_unit = 1;
+	fake_tape_status = TAPE_LOADED;
+
+	put_unaligned_be32(3, &mam.medium_errors[MEDIUM_ERROR_WRITE_UNRECOVERED]);
+	put_unaligned_be32(70000, &mam.medium_errors[MEDIUM_ERROR_WRITE_RECOVERED]);
+	put_unaligned_be32(70000, &mam.medium_errors[MEDIUM_ERROR_READ_UNRECOVERED]);
+	put_unaligned_be32(4, &mam.medium_errors[MEDIUM_ERROR_READ_RECOVERED]);
+	priv.load_errors[MEDIUM_ERROR_WRITE_UNRECOVERED] = 65536;
+	priv.load_errors[MEDIUM_ERROR_READ_UNRECOVERED]	 = 2;
+
+	test_update_VolumeStatistics(&pg, &priv);
+
+	TEST_CHECK(get_unaligned_be16(&pg.UnrecoveredWriteDataErrors) == 3);
+	TEST_CHECK(get_unaligned_be32(&pg.RecoveredWriteDataErrors) == 70000);
+	TEST_CHECK(get_unaligned_be16(&pg.UnrecoveredReadErrors) == 0xFFFF);
+	TEST_CHECK(get_unaligned_be32(&pg.RecoveredReadErrors) == 4);
+	TEST_CHECK(get_unaligned_be16(&pg.LastMountUnrecoveredWriteErrors) == 0xFFFF);
+	TEST_CHECK(get_unaligned_be16(&pg.LastMountUnrecoveredReadErrors) == 2);
+}
+
 TEST_LIST = {
 	{"volstat_struct_access_broken", test_volstat_struct_access_broken},
 	{"volstat_packing_1_partition", test_volstat_packing_1_partition},
@@ -747,5 +801,6 @@ TEST_LIST = {
 	{"volstat_compression_ratios", test_volstat_compression_ratios},
 	{"volstat_compression_ratio_clamped", test_volstat_compression_ratio_clamped},
 	{"volstat_compression_ratio_idle", test_volstat_compression_ratio_idle},
+	{"volstat_medium_errors", test_volstat_medium_errors},
 	{NULL, NULL}
 };

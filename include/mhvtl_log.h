@@ -599,6 +599,9 @@ void dealloc_all_log_pages(struct lu_phy_attr *lu);
 size_t update_VolumeStatistics(struct VolumeStatistics_pg *pg, struct priv_lu_ssc *lu_priv);
 int	 update_TapeAlert(uint64_t flags);
 int	 set_TapeAlert(uint64_t flags);
+void count_medium_error(enum medium_error error);
+void update_ErrorCounter(struct ErrorCounter_pg *pg, enum medium_error unrecovered,
+						 enum medium_error recovered);
 void update_TapeUsage(struct TapeUsage_pg *b);
 void update_TapeCapacity(struct TapeCapacity_pg *pg);
 void update_SequentialAccessDevice(struct SequentialAccessDevice_pg *sa);
