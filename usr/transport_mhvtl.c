@@ -26,6 +26,9 @@
 
 extern char mhvtl_driver_name[];
 
+/* The daemon's /dev/mhvtl<n>, for the child that mhvtl_add_lu() forks */
+static int chrdev_fd = -1;
+
 static int mhvtl_access(char *p, int len, char *entry)
 {
 	int fstat;
@@ -186,7 +189,8 @@ static int mhvtl_open(unsigned minor, struct mhvtl_ctl *ctl)
 		return -1;
 	}
 
-	return chrdev_open("mhvtl", minor);
+	chrdev_fd = chrdev_open("mhvtl", minor);
+	return chrdev_fd;
 }
 
 static int mhvtl_poll_cmd(int fd, struct mhvtl_header *hdr)
@@ -260,6 +264,12 @@ static pid_t mhvtl_add_lu(unsigned minor, struct mhvtl_ctl *ctl)
 	switch (pid = fork()) {
 	case 0: /* Child */
 		mypid = getpid();
+		/* The module takes the last close of the device node for the end
+		 * of the daemon. With a copy open here it would not notice that
+		 * the daemon was killed, and the write below would wait for
+		 * answers that nobody sends.
+		 */
+		close(chrdev_fd);
 		pseudo = fopen(pseudo_filename, "w");
 		if (!pseudo) {
 			snprintf(errmsg, sizeof(errmsg),
