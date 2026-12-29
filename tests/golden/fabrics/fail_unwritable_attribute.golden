@@ -1,0 +1,63 @@
+== apply with param/MaxBurstLength unwritable
+-- warnings
+fabrics.conf: iSCSI target 30 has no CHAP: any host claiming a listed Initiator name gets the tapes
+fabrics.conf: iSCSI target 10: iqn.2024-01.com.example:pbs1 and iqn.2024-01.com.example:pbs2 (target 10) share a CHAP secret, so either can pose as the other; give each initiator its own (RFC 7143 section 9.2.1)
+rc -1
+err iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10: cannot set TPG attributes: Is a directory
+-- ops
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/attrib/generate_node_acls 0
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/attrib/cache_dynamic_acls 0
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/attrib/demo_mode_write_protect 1
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/attrib/demo_mode_discovery 0
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/param/MaxBurstLength 1048576
+-- tree
+core/
+core/user_0/
+core/user_0/lib10/
+core/user_0/lib10/enable = 1\n
+core/user_0/lib30/
+core/user_0/lib30/enable = 1\n
+core/user_0/tape11/
+core/user_0/tape11/enable = 1\n
+core/user_0/tape12/
+core/user_0/tape12/enable = 1\n
+core/user_0/tape31/
+core/user_0/tape31/enable = 1\n
+iscsi/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/attrib/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/attrib/cache_dynamic_acls = 0
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/attrib/demo_mode_discovery = 0
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/attrib/demo_mode_write_protect = 1
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/attrib/generate_node_acls = 0
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/param/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/param/MaxBurstLength/
+-- state
+iscsi iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10
+iscsi iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30
+-- stderr
+== remove
+-- warnings
+fabrics.conf: iSCSI target 30 has no CHAP: any host claiming a listed Initiator name gets the tapes
+fabrics.conf: iSCSI target 10: iqn.2024-01.com.example:pbs1 and iqn.2024-01.com.example:pbs2 (target 10) share a CHAP secret, so either can pose as the other; give each initiator its own (RFC 7143 section 9.2.1)
+rc 0
+-- ops
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/enable 0
+rmdir iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1
+rmdir iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10
+-- tree
+core/
+core/user_0/
+core/user_0/lib10/
+core/user_0/lib10/enable = 1\n
+core/user_0/lib30/
+core/user_0/lib30/enable = 1\n
+core/user_0/tape11/
+core/user_0/tape11/enable = 1\n
+core/user_0/tape12/
+core/user_0/tape12/enable = 1\n
+core/user_0/tape31/
+core/user_0/tape31/enable = 1\n
+iscsi/
+-- stderr

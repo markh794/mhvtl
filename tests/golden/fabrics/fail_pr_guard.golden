@@ -1,0 +1,556 @@
+== apply
+-- warnings
+fabrics.conf: iSCSI target 30 has no CHAP: any host claiming a listed Initiator name gets the tapes
+fabrics.conf: iSCSI target 10: iqn.2024-01.com.example:pbs1 and iqn.2024-01.com.example:pbs2 (target 10) share a CHAP secret, so either can pose as the other; give each initiator its own (RFC 7143 section 9.2.1)
+rc 0
+-- ops
+mkdir iscsi
+mkdir iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10
+mkdir iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/attrib/generate_node_acls 0
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/attrib/cache_dynamic_acls 0
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/attrib/demo_mode_write_protect 1
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/attrib/demo_mode_discovery 0
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/param/MaxBurstLength 1048576
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/param/FirstBurstLength 262144
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/param/MaxRecvDataSegmentLength 262144
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/param/ImmediateData Yes
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/param/InitialR2T No
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/param/MaxXmitDataSegmentLength 262144
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/attrib/authentication 1
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/param/AuthMethod CHAP
+mkdir iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/lun/lun_0
+symlink iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/lun/lun_0/lib10 core/user_0/lib10
+mkdir iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/lun/lun_1
+symlink iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/lun/lun_1/tape11 core/user_0/tape11
+mkdir iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/lun/lun_2
+symlink iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/lun/lun_2/tape12 core/user_0/tape12
+mkdir iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs1
+mkdir iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs1/lun_0
+symlink iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs1/lun_0/lun iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/lun/lun_0
+mkdir iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs1/lun_1
+symlink iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs1/lun_1/lun iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/lun/lun_1
+mkdir iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs1/lun_2
+symlink iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs1/lun_2/lun iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/lun/lun_2
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs1/attrib/dataout_timeout 30
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs1/auth/userid pbs
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs1/auth/password abcdefghijklmnop
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs1/auth/userid_mutual NULL
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs1/auth/password_mutual NULL
+mkdir iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs2
+mkdir iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs2/lun_0
+symlink iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs2/lun_0/lun iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/lun/lun_0
+mkdir iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs2/lun_1
+symlink iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs2/lun_1/lun iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/lun/lun_1
+mkdir iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs2/lun_2
+symlink iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs2/lun_2/lun iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/lun/lun_2
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs2/attrib/dataout_timeout 30
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs2/auth/userid pbs
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs2/auth/password abcdefghijklmnop
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs2/auth/userid_mutual NULL
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs2/auth/password_mutual NULL
+mkdir iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/np/192.0.2.10:3260
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/enable 1
+mkdir iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30
+mkdir iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/attrib/generate_node_acls 0
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/attrib/cache_dynamic_acls 0
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/attrib/demo_mode_write_protect 1
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/attrib/demo_mode_discovery 0
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/param/MaxBurstLength 1048576
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/param/FirstBurstLength 262144
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/param/MaxRecvDataSegmentLength 262144
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/param/ImmediateData Yes
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/param/InitialR2T No
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/param/MaxXmitDataSegmentLength 262144
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/attrib/authentication 0
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/param/AuthMethod None
+mkdir iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/lun/lun_0
+symlink iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/lun/lun_0/lib30 core/user_0/lib30
+mkdir iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/lun/lun_4
+symlink iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/lun/lun_4/tape31 core/user_0/tape31
+mkdir iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/acls/iqn.2024-01.com.example:pbs1
+mkdir iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/acls/iqn.2024-01.com.example:pbs1/lun_0
+symlink iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/acls/iqn.2024-01.com.example:pbs1/lun_0/lun iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/lun/lun_0
+mkdir iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/acls/iqn.2024-01.com.example:pbs1/lun_4
+symlink iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/acls/iqn.2024-01.com.example:pbs1/lun_4/lun iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/lun/lun_4
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/acls/iqn.2024-01.com.example:pbs1/attrib/dataout_timeout 30
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/acls/iqn.2024-01.com.example:pbs1/auth/userid NULL
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/acls/iqn.2024-01.com.example:pbs1/auth/password NULL
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/acls/iqn.2024-01.com.example:pbs1/auth/userid_mutual NULL
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/acls/iqn.2024-01.com.example:pbs1/auth/password_mutual NULL
+mkdir iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/np/192.0.2.10:3260
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/enable 1
+-- tree
+core/
+core/user_0/
+core/user_0/lib10/
+core/user_0/lib10/enable = 1\n
+core/user_0/lib30/
+core/user_0/lib30/enable = 1\n
+core/user_0/tape11/
+core/user_0/tape11/enable = 1\n
+core/user_0/tape12/
+core/user_0/tape12/enable = 1\n
+core/user_0/tape31/
+core/user_0/tape31/enable = 1\n
+iscsi/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs1/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs1/attrib/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs1/attrib/dataout_timeout = 30
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs1/auth/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs1/auth/password = abcdefghijklmnop
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs1/auth/password_mutual = NULL
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs1/auth/userid = pbs
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs1/auth/userid_mutual = NULL
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs1/lun_0/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs1/lun_0/lun -> $ROOT/target/iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/lun/lun_0
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs1/lun_1/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs1/lun_1/lun -> $ROOT/target/iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/lun/lun_1
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs1/lun_2/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs1/lun_2/lun -> $ROOT/target/iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/lun/lun_2
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs2/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs2/attrib/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs2/attrib/dataout_timeout = 30
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs2/auth/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs2/auth/password = abcdefghijklmnop
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs2/auth/password_mutual = NULL
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs2/auth/userid = pbs
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs2/auth/userid_mutual = NULL
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs2/lun_0/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs2/lun_0/lun -> $ROOT/target/iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/lun/lun_0
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs2/lun_1/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs2/lun_1/lun -> $ROOT/target/iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/lun/lun_1
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs2/lun_2/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs2/lun_2/lun -> $ROOT/target/iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/lun/lun_2
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/attrib/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/attrib/authentication = 1
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/attrib/cache_dynamic_acls = 0
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/attrib/demo_mode_discovery = 0
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/attrib/demo_mode_write_protect = 1
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/attrib/generate_node_acls = 0
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/enable = 1
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/lun/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/lun/lun_0/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/lun/lun_0/lib10 -> $ROOT/target/core/user_0/lib10
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/lun/lun_1/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/lun/lun_1/tape11 -> $ROOT/target/core/user_0/tape11
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/lun/lun_2/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/lun/lun_2/tape12 -> $ROOT/target/core/user_0/tape12
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/np/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/np/192.0.2.10:3260/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/param/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/param/AuthMethod = CHAP
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/param/FirstBurstLength = 262144
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/param/ImmediateData = Yes
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/param/InitialR2T = No
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/param/MaxBurstLength = 1048576
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/param/MaxRecvDataSegmentLength = 262144
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/param/MaxXmitDataSegmentLength = 262144
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/acls/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/acls/iqn.2024-01.com.example:pbs1/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/acls/iqn.2024-01.com.example:pbs1/attrib/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/acls/iqn.2024-01.com.example:pbs1/attrib/dataout_timeout = 30
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/acls/iqn.2024-01.com.example:pbs1/auth/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/acls/iqn.2024-01.com.example:pbs1/auth/password = NULL
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/acls/iqn.2024-01.com.example:pbs1/auth/password_mutual = NULL
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/acls/iqn.2024-01.com.example:pbs1/auth/userid = NULL
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/acls/iqn.2024-01.com.example:pbs1/auth/userid_mutual = NULL
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/acls/iqn.2024-01.com.example:pbs1/lun_0/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/acls/iqn.2024-01.com.example:pbs1/lun_0/lun -> $ROOT/target/iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/lun/lun_0
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/acls/iqn.2024-01.com.example:pbs1/lun_4/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/acls/iqn.2024-01.com.example:pbs1/lun_4/lun -> $ROOT/target/iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/lun/lun_4
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/attrib/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/attrib/authentication = 0
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/attrib/cache_dynamic_acls = 0
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/attrib/demo_mode_discovery = 0
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/attrib/demo_mode_write_protect = 1
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/attrib/generate_node_acls = 0
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/enable = 1
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/lun/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/lun/lun_0/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/lun/lun_0/lib30 -> $ROOT/target/core/user_0/lib30
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/lun/lun_4/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/lun/lun_4/tape31 -> $ROOT/target/core/user_0/tape31
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/np/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/np/192.0.2.10:3260/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/param/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/param/AuthMethod = None
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/param/FirstBurstLength = 262144
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/param/ImmediateData = Yes
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/param/InitialR2T = No
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/param/MaxBurstLength = 1048576
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/param/MaxRecvDataSegmentLength = 262144
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/param/MaxXmitDataSegmentLength = 262144
+-- state
+iscsi iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10
+iscsi iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30
+-- stderr
+== apply with slots swapped (refused)
+-- warnings
+fabrics.conf: iSCSI target 30 has no CHAP: any host claiming a listed Initiator name gets the tapes
+fabrics.conf: iSCSI target 10: iqn.2024-01.com.example:pbs1 and iqn.2024-01.com.example:pbs2 (target 10) share a CHAP secret, so either can pose as the other; give each initiator its own (RFC 7143 section 9.2.1)
+rc -2
+err iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10 LUN 1 would drop the persistent reservation registrations on backstore tape11 of: iSCSI Node: iqn.2024-01.com.example:pbs1,i,0x00023d000001 Key: 0x0000000000000001 PRgen: 0x00000001; a handler restart does not bring them back; nothing was changed. Have the initiators release and unregister, or run mhvtl-fabrics -f apply
+-- ops
+-- tree
+core/
+core/user_0/
+core/user_0/lib10/
+core/user_0/lib10/enable = 1\n
+core/user_0/lib30/
+core/user_0/lib30/enable = 1\n
+core/user_0/tape11/
+core/user_0/tape11/enable = 1\n
+core/user_0/tape11/pr/
+core/user_0/tape11/pr/res_pr_registered_i_pts = SPC-3 PR Registrations:\niSCSI Node: iqn.2024-01.com.example:pbs1,i,0x00023d000001 Key: 0x0000000000000001 PRgen: 0x00000001\n
+core/user_0/tape12/
+core/user_0/tape12/enable = 1\n
+core/user_0/tape12/pr/
+core/user_0/tape12/pr/res_pr_registered_i_pts = SPC-3 PR Registrations:\nNone\n
+core/user_0/tape31/
+core/user_0/tape31/enable = 1\n
+iscsi/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs1/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs1/attrib/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs1/attrib/dataout_timeout = 30
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs1/auth/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs1/auth/password = abcdefghijklmnop
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs1/auth/password_mutual = NULL
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs1/auth/userid = pbs
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs1/auth/userid_mutual = NULL
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs1/lun_0/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs1/lun_0/lun -> $ROOT/target/iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/lun/lun_0
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs1/lun_1/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs1/lun_1/lun -> $ROOT/target/iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/lun/lun_1
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs1/lun_2/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs1/lun_2/lun -> $ROOT/target/iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/lun/lun_2
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs2/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs2/attrib/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs2/attrib/dataout_timeout = 30
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs2/auth/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs2/auth/password = abcdefghijklmnop
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs2/auth/password_mutual = NULL
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs2/auth/userid = pbs
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs2/auth/userid_mutual = NULL
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs2/lun_0/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs2/lun_0/lun -> $ROOT/target/iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/lun/lun_0
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs2/lun_1/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs2/lun_1/lun -> $ROOT/target/iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/lun/lun_1
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs2/lun_2/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs2/lun_2/lun -> $ROOT/target/iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/lun/lun_2
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/attrib/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/attrib/authentication = 1
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/attrib/cache_dynamic_acls = 0
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/attrib/demo_mode_discovery = 0
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/attrib/demo_mode_write_protect = 1
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/attrib/generate_node_acls = 0
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/enable = 1
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/lun/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/lun/lun_0/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/lun/lun_0/lib10 -> $ROOT/target/core/user_0/lib10
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/lun/lun_1/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/lun/lun_1/tape11 -> $ROOT/target/core/user_0/tape11
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/lun/lun_2/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/lun/lun_2/tape12 -> $ROOT/target/core/user_0/tape12
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/np/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/np/192.0.2.10:3260/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/param/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/param/AuthMethod = CHAP
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/param/FirstBurstLength = 262144
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/param/ImmediateData = Yes
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/param/InitialR2T = No
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/param/MaxBurstLength = 1048576
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/param/MaxRecvDataSegmentLength = 262144
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/param/MaxXmitDataSegmentLength = 262144
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/acls/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/acls/iqn.2024-01.com.example:pbs1/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/acls/iqn.2024-01.com.example:pbs1/attrib/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/acls/iqn.2024-01.com.example:pbs1/attrib/dataout_timeout = 30
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/acls/iqn.2024-01.com.example:pbs1/auth/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/acls/iqn.2024-01.com.example:pbs1/auth/password = NULL
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/acls/iqn.2024-01.com.example:pbs1/auth/password_mutual = NULL
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/acls/iqn.2024-01.com.example:pbs1/auth/userid = NULL
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/acls/iqn.2024-01.com.example:pbs1/auth/userid_mutual = NULL
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/acls/iqn.2024-01.com.example:pbs1/lun_0/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/acls/iqn.2024-01.com.example:pbs1/lun_0/lun -> $ROOT/target/iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/lun/lun_0
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/acls/iqn.2024-01.com.example:pbs1/lun_4/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/acls/iqn.2024-01.com.example:pbs1/lun_4/lun -> $ROOT/target/iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/lun/lun_4
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/attrib/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/attrib/authentication = 0
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/attrib/cache_dynamic_acls = 0
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/attrib/demo_mode_discovery = 0
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/attrib/demo_mode_write_protect = 1
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/attrib/generate_node_acls = 0
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/enable = 1
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/lun/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/lun/lun_0/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/lun/lun_0/lib30 -> $ROOT/target/core/user_0/lib30
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/lun/lun_4/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/lun/lun_4/tape31 -> $ROOT/target/core/user_0/tape31
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/np/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/np/192.0.2.10:3260/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/param/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/param/AuthMethod = None
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/param/FirstBurstLength = 262144
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/param/ImmediateData = Yes
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/param/InitialR2T = No
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/param/MaxBurstLength = 1048576
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/param/MaxRecvDataSegmentLength = 262144
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/param/MaxXmitDataSegmentLength = 262144
+-- state
+iscsi iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10
+iscsi iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30
+-- stderr
+== apply -f with slots swapped
+-- warnings
+fabrics.conf: iSCSI target 30 has no CHAP: any host claiming a listed Initiator name gets the tapes
+fabrics.conf: iSCSI target 10: iqn.2024-01.com.example:pbs1 and iqn.2024-01.com.example:pbs2 (target 10) share a CHAP secret, so either can pose as the other; give each initiator its own (RFC 7143 section 9.2.1)
+rc 0
+-- ops
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/attrib/generate_node_acls 0
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/attrib/cache_dynamic_acls 0
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/attrib/demo_mode_write_protect 1
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/attrib/demo_mode_discovery 0
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/param/MaxBurstLength 1048576
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/param/FirstBurstLength 262144
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/param/MaxRecvDataSegmentLength 262144
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/param/ImmediateData Yes
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/param/InitialR2T No
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/param/MaxXmitDataSegmentLength 262144
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/attrib/authentication 1
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/param/AuthMethod CHAP
+unlink iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs1/lun_2/lun
+rmdir iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs1/lun_2
+unlink iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs2/lun_2/lun
+rmdir iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs2/lun_2
+unlink iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/lun/lun_2/tape12
+symlink iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/lun/lun_2/tape11 core/user_0/tape11
+unlink iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs1/lun_1/lun
+rmdir iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs1/lun_1
+unlink iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs2/lun_1/lun
+rmdir iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs2/lun_1
+unlink iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/lun/lun_1/tape11
+symlink iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/lun/lun_1/tape12 core/user_0/tape12
+mkdir iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs1/lun_2
+symlink iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs1/lun_2/lun iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/lun/lun_2
+mkdir iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs1/lun_1
+symlink iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs1/lun_1/lun iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/lun/lun_1
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs1/attrib/dataout_timeout 30
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs1/auth/userid pbs
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs1/auth/password abcdefghijklmnop
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs1/auth/userid_mutual NULL
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs1/auth/password_mutual NULL
+mkdir iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs2/lun_2
+symlink iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs2/lun_2/lun iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/lun/lun_2
+mkdir iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs2/lun_1
+symlink iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs2/lun_1/lun iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/lun/lun_1
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs2/attrib/dataout_timeout 30
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs2/auth/userid pbs
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs2/auth/password abcdefghijklmnop
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs2/auth/userid_mutual NULL
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs2/auth/password_mutual NULL
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/attrib/generate_node_acls 0
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/attrib/cache_dynamic_acls 0
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/attrib/demo_mode_write_protect 1
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/attrib/demo_mode_discovery 0
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/param/MaxBurstLength 1048576
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/param/FirstBurstLength 262144
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/param/MaxRecvDataSegmentLength 262144
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/param/ImmediateData Yes
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/param/InitialR2T No
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/param/MaxXmitDataSegmentLength 262144
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/attrib/authentication 0
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/param/AuthMethod None
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/acls/iqn.2024-01.com.example:pbs1/attrib/dataout_timeout 30
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/acls/iqn.2024-01.com.example:pbs1/auth/userid NULL
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/acls/iqn.2024-01.com.example:pbs1/auth/password NULL
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/acls/iqn.2024-01.com.example:pbs1/auth/userid_mutual NULL
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/acls/iqn.2024-01.com.example:pbs1/auth/password_mutual NULL
+-- tree
+core/
+core/user_0/
+core/user_0/lib10/
+core/user_0/lib10/enable = 1\n
+core/user_0/lib30/
+core/user_0/lib30/enable = 1\n
+core/user_0/tape11/
+core/user_0/tape11/enable = 1\n
+core/user_0/tape11/pr/
+core/user_0/tape11/pr/res_pr_registered_i_pts = SPC-3 PR Registrations:\niSCSI Node: iqn.2024-01.com.example:pbs1,i,0x00023d000001 Key: 0x0000000000000001 PRgen: 0x00000001\n
+core/user_0/tape12/
+core/user_0/tape12/enable = 1\n
+core/user_0/tape12/pr/
+core/user_0/tape12/pr/res_pr_registered_i_pts = SPC-3 PR Registrations:\nNone\n
+core/user_0/tape31/
+core/user_0/tape31/enable = 1\n
+iscsi/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs1/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs1/attrib/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs1/attrib/dataout_timeout = 30
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs1/auth/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs1/auth/password = abcdefghijklmnop
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs1/auth/password_mutual = NULL
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs1/auth/userid = pbs
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs1/auth/userid_mutual = NULL
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs1/lun_0/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs1/lun_0/lun -> $ROOT/target/iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/lun/lun_0
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs1/lun_1/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs1/lun_1/lun -> $ROOT/target/iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/lun/lun_1
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs1/lun_2/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs1/lun_2/lun -> $ROOT/target/iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/lun/lun_2
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs2/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs2/attrib/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs2/attrib/dataout_timeout = 30
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs2/auth/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs2/auth/password = abcdefghijklmnop
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs2/auth/password_mutual = NULL
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs2/auth/userid = pbs
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs2/auth/userid_mutual = NULL
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs2/lun_0/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs2/lun_0/lun -> $ROOT/target/iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/lun/lun_0
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs2/lun_1/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs2/lun_1/lun -> $ROOT/target/iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/lun/lun_1
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs2/lun_2/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs2/lun_2/lun -> $ROOT/target/iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/lun/lun_2
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/attrib/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/attrib/authentication = 1
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/attrib/cache_dynamic_acls = 0
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/attrib/demo_mode_discovery = 0
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/attrib/demo_mode_write_protect = 1
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/attrib/generate_node_acls = 0
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/enable = 1
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/lun/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/lun/lun_0/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/lun/lun_0/lib10 -> $ROOT/target/core/user_0/lib10
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/lun/lun_1/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/lun/lun_1/tape12 -> $ROOT/target/core/user_0/tape12
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/lun/lun_2/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/lun/lun_2/tape11 -> $ROOT/target/core/user_0/tape11
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/np/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/np/192.0.2.10:3260/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/param/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/param/AuthMethod = CHAP
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/param/FirstBurstLength = 262144
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/param/ImmediateData = Yes
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/param/InitialR2T = No
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/param/MaxBurstLength = 1048576
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/param/MaxRecvDataSegmentLength = 262144
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/param/MaxXmitDataSegmentLength = 262144
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/acls/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/acls/iqn.2024-01.com.example:pbs1/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/acls/iqn.2024-01.com.example:pbs1/attrib/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/acls/iqn.2024-01.com.example:pbs1/attrib/dataout_timeout = 30
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/acls/iqn.2024-01.com.example:pbs1/auth/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/acls/iqn.2024-01.com.example:pbs1/auth/password = NULL
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/acls/iqn.2024-01.com.example:pbs1/auth/password_mutual = NULL
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/acls/iqn.2024-01.com.example:pbs1/auth/userid = NULL
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/acls/iqn.2024-01.com.example:pbs1/auth/userid_mutual = NULL
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/acls/iqn.2024-01.com.example:pbs1/lun_0/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/acls/iqn.2024-01.com.example:pbs1/lun_0/lun -> $ROOT/target/iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/lun/lun_0
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/acls/iqn.2024-01.com.example:pbs1/lun_4/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/acls/iqn.2024-01.com.example:pbs1/lun_4/lun -> $ROOT/target/iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/lun/lun_4
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/attrib/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/attrib/authentication = 0
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/attrib/cache_dynamic_acls = 0
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/attrib/demo_mode_discovery = 0
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/attrib/demo_mode_write_protect = 1
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/attrib/generate_node_acls = 0
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/enable = 1
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/lun/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/lun/lun_0/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/lun/lun_0/lib30 -> $ROOT/target/core/user_0/lib30
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/lun/lun_4/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/lun/lun_4/tape31 -> $ROOT/target/core/user_0/tape31
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/np/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/np/192.0.2.10:3260/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/param/
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/param/AuthMethod = None
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/param/FirstBurstLength = 262144
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/param/ImmediateData = Yes
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/param/InitialR2T = No
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/param/MaxBurstLength = 1048576
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/param/MaxRecvDataSegmentLength = 262144
+iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/param/MaxXmitDataSegmentLength = 262144
+-- state
+iscsi iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10
+iscsi iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30
+-- stderr
+warning: iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10 LUN 1: dropping these persistent reservation registrations on backstore tape11: iSCSI Node: iqn.2024-01.com.example:pbs1,i,0x00023d000001 Key: 0x0000000000000001 PRgen: 0x00000001
+== remove
+-- warnings
+fabrics.conf: iSCSI target 30 has no CHAP: any host claiming a listed Initiator name gets the tapes
+fabrics.conf: iSCSI target 10: iqn.2024-01.com.example:pbs1 and iqn.2024-01.com.example:pbs2 (target 10) share a CHAP secret, so either can pose as the other; give each initiator its own (RFC 7143 section 9.2.1)
+rc 0
+-- ops
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/enable 0
+unlink iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs1/lun_0/lun
+rmdir iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs1/lun_0
+unlink iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs1/lun_1/lun
+rmdir iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs1/lun_1
+unlink iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs1/lun_2/lun
+rmdir iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs1/lun_2
+rmdir iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs1
+unlink iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs2/lun_0/lun
+rmdir iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs2/lun_0
+unlink iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs2/lun_1/lun
+rmdir iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs2/lun_1
+unlink iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs2/lun_2/lun
+rmdir iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs2/lun_2
+rmdir iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/acls/iqn.2024-01.com.example:pbs2
+unlink iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/lun/lun_0/lib10
+rmdir iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/lun/lun_0
+unlink iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/lun/lun_1/tape12
+rmdir iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/lun/lun_1
+unlink iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/lun/lun_2/tape11
+rmdir iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/lun/lun_2
+rmdir iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1/np/192.0.2.10:3260
+rmdir iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10/tpgt_1
+rmdir iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib10
+write iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/enable 0
+unlink iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/acls/iqn.2024-01.com.example:pbs1/lun_0/lun
+rmdir iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/acls/iqn.2024-01.com.example:pbs1/lun_0
+unlink iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/acls/iqn.2024-01.com.example:pbs1/lun_4/lun
+rmdir iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/acls/iqn.2024-01.com.example:pbs1/lun_4
+rmdir iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/acls/iqn.2024-01.com.example:pbs1
+unlink iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/lun/lun_0/lib30
+rmdir iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/lun/lun_0
+unlink iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/lun/lun_4/tape31
+rmdir iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/lun/lun_4
+rmdir iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1/np/192.0.2.10:3260
+rmdir iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30/tpgt_1
+rmdir iscsi/iqn.2003-01.org.linux-iscsi.host-a:mhvtl.lib30
+-- tree
+core/
+core/user_0/
+core/user_0/lib10/
+core/user_0/lib10/enable = 1\n
+core/user_0/lib30/
+core/user_0/lib30/enable = 1\n
+core/user_0/tape11/
+core/user_0/tape11/enable = 1\n
+core/user_0/tape11/pr/
+core/user_0/tape11/pr/res_pr_registered_i_pts = SPC-3 PR Registrations:\niSCSI Node: iqn.2024-01.com.example:pbs1,i,0x00023d000001 Key: 0x0000000000000001 PRgen: 0x00000001\n
+core/user_0/tape12/
+core/user_0/tape12/enable = 1\n
+core/user_0/tape12/pr/
+core/user_0/tape12/pr/res_pr_registered_i_pts = SPC-3 PR Registrations:\nNone\n
+core/user_0/tape31/
+core/user_0/tape31/enable = 1\n
+iscsi/
+-- stderr
