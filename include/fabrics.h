@@ -165,6 +165,20 @@ int fab_device_lun(const struct fab_topology *topo, long id,
  */
 struct fabric_ops {
 	const char	*name;		/* directory under target/, e.g. "iscsi" */
+	/*
+	 * Whether a configured target whose directory already exists is
+	 * this tool's. iSCSI: yes, fabrics.conf chooses its names. FC: no,
+	 * the WWN directory is a port and may hold another tool's target;
+	 * there only a directory apply created, or one the state file lists,
+	 * is this tool's to change and remove.
+	 */
+	int		own_existing;
+	/*
+	 * Whether wwn may name a target of this fabric in the state file;
+	 * other lines of the fabric are dropped. Never true for "", names
+	 * starting with '.' or names holding '/'.
+	 */
+	int		(*valid_wwn)(const char *wwn);
 	/* Create configured endpoints under tpg and remove others */
 	int		(*apply_endpoints)(const char *tpg,
 					   const struct fab_conf *conf);
