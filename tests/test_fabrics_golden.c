@@ -5,12 +5,13 @@
  * Each fixture runs apply / remove / status steps and records, per step:
  * the return code and error, the configfs changes in the order they were
  * made (cfs_fake_log), the resulting tree sorted by path, the state file,
- * and the status JSON. The record is compared with
+ * the nft calls, and the status JSON. The record is compared with
  * golden/fabrics/<fixture>.golden, so any change to what the engine writes,
  * or to its order, shows up as a diff.
  *
  * Only environment values are normalised: the temporary root becomes $ROOT,
- * and backstores are never waited for (fab_wait_seconds = 0).
+ * the nft ruleset's temporary file name $RULESET, and backstores are never
+ * waited for (fab_wait_seconds = 0).
  *
  *   make golden    regenerate golden/fabrics/ (MHVTL_GOLDEN_UPDATE=1)
  *   make test      compare against it
@@ -209,6 +210,26 @@ static void fake_setup(void)
 	fab_wait_seconds = 0;
 	fab_force = 0;
 
+	/* Stands in for nft: logs its arguments and the -f ruleset, whose
+	 * temporary file name is shown as $RULESET */
+	snprintf(p, sizeof(p), "%s/nft", root);
+	{
+		FILE *fp = fopen(p, "w");
+
+		TEST_ASSERT(fp != NULL);
+		fprintf(fp, "#!/bin/sh\n"
+			"if [ \"$1\" = -f ]; then\n"
+			"\techo 'ARGS -f $RULESET' >> %s/nft.log\n"
+			"\tcat \"$2\" >> %s/nft.log\n"
+			"else\n"
+			"\techo \"ARGS $*\" >> %s/nft.log\n"
+			"fi\n"
+			"exit 0\n", root, root, root);
+		fclose(fp);
+		chmod(p, 0755);
+	}
+	snprintf(fab_nft_path, sizeof(fab_nft_path), "%s", p);
+
 	snprintf(p, sizeof(p), "%s/target", root);
 	mkdir(p, 0755);
 	snprintf(p, sizeof(p), "%s/target/core", root);
@@ -324,7 +345,7 @@ static void put_tree(void)
 	free(l.v);
 }
 
-/* A file under root, if present, then removed (stderr) or kept */
+/* A file under root, if present, then removed (nft.log) or kept */
 static void put_text(const char *title, const char *name, int consume)
 {
 	char	 p[512], buf[4096];
@@ -348,7 +369,7 @@ static void step_begin(const char *what)
 	fprintf(out, "== %s\n", what);
 }
 
-/* Parse and plan; records the error, if any */
+/* Parse and plan; records the warnings, or the error */
 static int plan(const char *text, const char *devconf)
 {
 	FILE	*fp = fmemopen((void *)text, strlen(text), "r");
@@ -363,9 +384,13 @@ static int plan(const char *text, const char *devconf)
 	}
 	if (!r)
 		r = fab_plan(&conf, &topo, err, sizeof(err));
-	if (r)
+	if (r) {
 		fprintf(out, "plan rc %d: %s\n", r, err);
-	return r;
+		return r;
+	}
+	fputs("-- warnings\n", out);
+	fab_conf_warn(&conf, out, "fabrics.conf");
+	return 0;
 }
 
 /* Run apply or remove with the configfs change log on, then record */
@@ -401,6 +426,7 @@ static void run(const char *what, const char *text, const char *devconf,
 	free(ops);
 	put_tree();
 	put_text("state", "state", 0);
+	put_text("nft", "nft.log", 1);
 	put_text("stderr", "stderr", 1);
 }
 
@@ -549,7 +575,7 @@ void test_golden_apply_lun_move(void)
 	fixture_end("apply_lun_move");
 }
 
-/* Target CHAP, with and without mutual CHAP */
+/* Per-initiator and mutual CHAP */
 void test_golden_apply_chap(void)
 {
 	static const char s[] =
@@ -557,9 +583,13 @@ void test_golden_apply_chap(void)
 		" Base name: " BASE "\n"
 		"iSCSI target: 10\n"
 		" Initiator name: " I1 "\n"
+		"  Initiator CHAP name: pbs1\n"
+		"  Initiator CHAP secret: 1111111111111111\n"
+		"  Initiator mutual CHAP name: vtl\n"
+		"  Initiator mutual CHAP secret: mmmmmmmmmmmmmmmm\n"
 		" Initiator name: " I2 "\n"
-		" CHAP name: pbs\n"
-		" CHAP secret: abcdefghijklmnop\n"
+		"  Initiator CHAP name: pbs2\n"
+		"  Initiator CHAP secret: 2222222222222222\n"
 		"iSCSI target: 30\n"
 		" Initiator name: " I1 "\n"
 		" CHAP name: rec\n"
@@ -601,6 +631,32 @@ void test_golden_apply_demo(void)
 	apply("apply with demo mode off (refused)", off, DEVICE_CONF);
 	remove_("remove", demo);
 	fixture_end("apply_demo");
+}
+
+/* Allowed network: nft table loaded, portal moved, table deleted */
+void test_golden_apply_allowed_network(void)
+{
+	static const char net[] =
+		"iSCSI:\n"
+		" Portal: 192.0.2.10:3260\n"
+		" Allowed network: 192.0.2.0/24\n"
+		" Base name: " BASE "\n"
+		"iSCSI target: 10\n"
+		" Initiator name: " I1 "\n";
+	static const char moved[] =
+		"iSCSI:\n"
+		" Portal: 192.0.2.10:3261\n"
+		" Allowed network: 198.51.100.0/24\n"
+		" Base name: " BASE "\n"
+		"iSCSI target: 10\n"
+		" Initiator name: " I1 "\n";
+
+	fixture_begin();
+	apply("apply", net, DEVICE_CONF);
+	status("status");
+	apply("apply with the portal moved", moved, DEVICE_CONF);
+	remove_("remove", moved);
+	fixture_end("apply_allowed_network");
 }
 
 /* Failure: a backstore is not enabled, nothing is created */
@@ -653,6 +709,7 @@ TEST_LIST = {
 	{ "golden_apply_lun_move", test_golden_apply_lun_move },
 	{ "golden_apply_chap", test_golden_apply_chap },
 	{ "golden_apply_demo", test_golden_apply_demo },
+	{ "golden_apply_allowed_network", test_golden_apply_allowed_network },
 	{ "golden_fail_missing_backstore", test_golden_fail_missing_backstore },
 	{ "golden_fail_unwritable_attribute", test_golden_fail_unwritable_attribute },
 	{ "golden_fail_pr_guard", test_golden_fail_pr_guard },

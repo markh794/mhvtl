@@ -4,6 +4,7 @@
  * and apply / remove / status against a plain directory standing in for
  * /sys/kernel/config/target.
  */
+#include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1792,6 +1793,398 @@ void test_state_records_firewall_first(void)
 	fake_teardown();
 }
 
+/*
+ * A test-only FC-like fabric: WWPN-named targets whose directories may
+ * exist before apply (own_existing = 0), no endpoints. apply_tpg fails
+ * while fakefc_fail_tpg is set; with fakefc_block_state it makes the
+ * next write of the state file fail; with fakefc_race another tool
+ * creates that target meanwhile.
+ */
+static const char *fakefc_race;
+static int fakefc_fail_tpg;
+static int fakefc_block_state;
+
+static int fakefc_valid_wwn(const char *wwn)
+{
+	int i;
+
+	/* xx:xx:xx:xx:xx:xx:xx:xx, lower case */
+	for (i = 0; i < 23; i++)
+		if (i % 3 == 2 ? wwn[i] != ':' :
+		    !strchr("0123456789abcdef", wwn[i]) || !wwn[i])
+			return 0;
+	return wwn[23] == '\0';
+}
+
+static int fakefc_apply_tpg(const char *tpg, const struct fab_target *t)
+{
+	char p[600];
+
+	(void)tpg;
+	(void)t;
+	if (fakefc_block_state) {
+		/* A directory where state_write() creates its file */
+		snprintf(p, sizeof(p), "%s.tmp", state);
+		mkdir(p, 0755);
+	}
+	if (fakefc_race) {
+		snprintf(p, sizeof(p), "%s/fakefc/%s", cfs_root, fakefc_race);
+		mkdir(p, 0755);
+	}
+	if (!fakefc_fail_tpg)
+		return 0;
+	errno = EIO;
+	return -1;
+}
+
+static const struct fabric_ops fabric_fakefc = {
+	.name		= "fakefc",
+	.valid_wwn	= fakefc_valid_wwn,
+	.apply_tpg	= fakefc_apply_tpg,
+};
+
+#define FC_A	"20:01:34:80:0d:20:51:a8"
+#define FC_B	"20:01:34:80:0d:20:51:a9"
+
+/* The whole state file, "" when there is none */
+static char *state_text(void)
+{
+	static char	buf[4096];
+	FILE		*fp = fopen(state, "r");
+	size_t		 n = 0;
+
+	if (fp) {
+		n = fread(buf, 1, sizeof(buf) - 1, fp);
+		fclose(fp);
+	}
+	buf[n] = '\0';
+	return buf;
+}
+
+static void put_state(const char *text)
+{
+	FILE *fp = fopen(state, "w");
+
+	TEST_ASSERT(fp != NULL);
+	fputs(text, fp);
+	fclose(fp);
+}
+
+/* CONF_TWO with its two targets renamed to FC WWPNs */
+static void plan_fc(void)
+{
+	TEST_ASSERT(plan(CONF_TWO, &conf, err, sizeof(err)) == 0);
+	strcpy(conf.targets[0].wwn, FC_A);
+	strcpy(conf.targets[1].wwn, FC_B);
+}
+
+void test_state_keeps_other_fabrics(void)
+{
+	static struct fab_conf	empty;
+
+	fake_setup();
+	put_state("fakefc " FC_A "\n");
+	TEST_ASSERT(plan(CONF_TWO, &conf, err, sizeof(err)) == 0);
+
+	/* iSCSI apply and remove leave the other fabric's line as it is */
+	TEST_ASSERT_(fab_apply(&fabric_iscsi, &conf, err, sizeof(err)) == 0,
+		     "%s", err);
+	TEST_CHECK_(!strcmp(state_text(), "fakefc " FC_A "\n"
+			    "iscsi " W10 "\niscsi " W30 "\n"),
+		    "state: %s", state_text());
+	TEST_CHECK_(fab_remove(&fabric_iscsi, &conf, err, sizeof(err)) == 0,
+		    "%s", err);
+	TEST_CHECK(!exists("iscsi/%s%s", W10, ""));
+	TEST_CHECK_(!strcmp(state_text(), "fakefc " FC_A "\n"),
+		    "state: %s", state_text());
+
+	/* The other fabric keeps iSCSI's lines and the table record, and
+	 * drops a line of its own that is no WWN of it */
+	put_state("nft mhvtl_fabrics\nfakefc ../x\nfakefc " FC_A "\n"
+		  "iscsi " W10 "\n");
+	memset(&empty, 0, sizeof(empty));
+	TEST_CHECK_(fab_remove(&fabric_fakefc, &empty, err, sizeof(err)) == 0,
+		    "%s", err);
+	TEST_CHECK_(!strcmp(state_text(), "nft mhvtl_fabrics\niscsi " W10 "\n"),
+		    "state: %s", state_text());
+
+	/* The file goes only once no fabric has a line left */
+	put_state("fakefc " FC_A "\n");
+	TEST_CHECK(fab_remove(&fabric_iscsi, &empty, err, sizeof(err)) == 0);
+	TEST_CHECK_(!strcmp(state_text(), "fakefc " FC_A "\n"),
+		    "state: %s", state_text());
+	TEST_CHECK(fab_remove(&fabric_fakefc, &empty, err, sizeof(err)) == 0);
+	TEST_CHECK(access(state, F_OK) != 0);
+	fake_teardown();
+}
+
+void test_state_owns_only_created_targets(void)
+{
+	static struct fab_conf	empty;
+
+	fake_setup();
+	plan_fc();
+
+	/* An apply that fails after creating A keeps A in the state */
+	fakefc_fail_tpg = 1;
+	TEST_CHECK(fab_apply(&fabric_fakefc, &conf, err, sizeof(err)) != 0);
+	fakefc_fail_tpg = 0;
+	TEST_CHECK_(strstr(err, FC_A ": cannot set TPG attributes") != NULL,
+		    "error: %s", err);
+	TEST_CHECK(exists("fakefc/%s/tpgt_1%s", FC_A, ""));
+	TEST_CHECK(!exists("fakefc/%s%s", FC_B, ""));
+	TEST_CHECK_(!strcmp(state_text(), "fakefc " FC_A "\n"),
+		    "state: %s", state_text());
+
+	/* A retry keeps it and records B, which it creates */
+	TEST_ASSERT_(fab_apply(&fabric_fakefc, &conf, err, sizeof(err)) == 0,
+		     "%s", err);
+	TEST_CHECK_(!strcmp(state_text(), "fakefc " FC_A "\nfakefc " FC_B "\n"),
+		    "state: %s", state_text());
+
+	/* remove deletes both, from the state alone */
+	memset(&empty, 0, sizeof(empty));
+	TEST_CHECK_(fab_remove(&fabric_fakefc, &empty, err, sizeof(err)) == 0,
+		    "%s", err);
+	TEST_CHECK(!exists("fakefc/%s%s", FC_A, ""));
+	TEST_CHECK(!exists("fakefc/%s%s", FC_B, ""));
+	TEST_CHECK(access(state, F_OK) != 0);
+
+	fake_teardown();
+}
+
+/* A target another tool made: apply refuses before changing anything */
+void test_apply_refuses_foreign_target(void)
+{
+	char	p[1024];
+
+	fake_setup();
+	plan_fc();
+	snprintf(p, sizeof(p), "%s/fakefc", cfs_root);
+	TEST_ASSERT(mkdir(p, 0755) == 0);
+	snprintf(p, sizeof(p), "%s/fakefc/" FC_B, cfs_root);
+	TEST_ASSERT(mkdir(p, 0755) == 0);
+	snprintf(p, sizeof(p), "%s/fakefc/" FC_B "/tpgt_1", cfs_root);
+	TEST_ASSERT(mkdir(p, 0755) == 0);
+	snprintf(p, sizeof(p), "%s/fakefc/" FC_B "/tpgt_1/lun", cfs_root);
+	TEST_ASSERT(mkdir(p, 0755) == 0);
+	snprintf(p, sizeof(p), "%s/fakefc/" FC_B "/tpgt_1/lun/lun_9", cfs_root);
+	TEST_ASSERT(mkdir(p, 0755) == 0);
+
+	TEST_CHECK(fab_apply(&fabric_fakefc, &conf, err, sizeof(err)) != 0);
+	TEST_CHECK_(strstr(err, FC_B ": not owned") != NULL, "error: %s", err);
+	TEST_CHECK(!exists("fakefc/%s%s", FC_A, ""));
+	TEST_CHECK(exists("fakefc/%s/tpgt_1/lun/lun_9%s", FC_B, ""));
+	TEST_CHECK(!exists("fakefc/%s/tpgt_1/acls%s", FC_B, ""));
+	TEST_CHECK(access(state, F_OK) != 0);
+
+	/* remove leaves it too, although it is configured */
+	TEST_CHECK_(fab_remove(&fabric_fakefc, &conf, err, sizeof(err)) == 0,
+		    "%s", err);
+	TEST_CHECK(exists("fakefc/%s/tpgt_1/lun/lun_9%s", FC_B, ""));
+	fake_teardown();
+}
+
+/* A target another tool makes while apply runs is not taken over */
+void test_apply_refuses_late_foreign_target(void)
+{
+	fake_setup();
+	plan_fc();
+	fakefc_race = FC_B;
+	TEST_CHECK(fab_apply(&fabric_fakefc, &conf, err, sizeof(err)) != 0);
+	fakefc_race = NULL;
+	TEST_CHECK_(strstr(err, FC_B ": not owned") != NULL, "error: %s", err);
+	TEST_CHECK(!exists("fakefc/%s/tpgt_1%s", FC_B, ""));
+	TEST_CHECK_(!strcmp(state_text(), "fakefc " FC_A "\n"),
+		    "state: %s", state_text());
+	TEST_CHECK_(fab_remove(&fabric_fakefc, &conf, err, sizeof(err)) == 0,
+		    "%s", err);
+	TEST_CHECK(!exists("fakefc/%s%s", FC_A, ""));
+	TEST_CHECK(exists("fakefc/%s%s", FC_B, ""));
+	fake_teardown();
+}
+
+/* A malformed line doesn't hide the targets after it */
+void test_state_skips_malformed_line(void)
+{
+	static struct fab_conf	empty;
+
+	fake_setup();
+	TEST_ASSERT(plan(CONF_TWO, &conf, err, sizeof(err)) == 0);
+	TEST_ASSERT_(fab_apply(&fabric_iscsi, &conf, err, sizeof(err)) == 0,
+		     "%s", err);
+	put_state("iscsi " W10 "\ngarbage\n\niscsi " W30 "\n");
+	memset(&empty, 0, sizeof(empty));
+	TEST_CHECK_(fab_remove(&fabric_iscsi, &empty, err, sizeof(err)) == 0,
+		    "%s", err);
+	TEST_CHECK(!exists("iscsi/%s%s", W10, ""));
+	TEST_CHECK(!exists("iscsi/%s%s", W30, ""));
+	TEST_CHECK(access(state, F_OK) != 0);
+	fake_teardown();
+}
+
+/* A state file that can't be read stops apply and remove, unchanged */
+void test_unreadable_state_is_kept(void)
+{
+	struct stat	st;
+	int		i;
+
+	fake_setup();
+	TEST_ASSERT(plan(CONF_TWO, &conf, err, sizeof(err)) == 0);
+	TEST_ASSERT_(fab_apply(&fabric_iscsi, &conf, err, sizeof(err)) == 0,
+		     "%s", err);
+	for (i = 0; i < 2; i++) {
+		/* A directory opens but read() fails; a symlink isn't opened */
+		unlink(state);
+		TEST_ASSERT((i ? symlink("/dev/null", state) :
+			     mkdir(state, 0755)) == 0);
+		TEST_CHECK(fab_apply(&fabric_iscsi, &conf, err, sizeof(err)) != 0);
+		TEST_CHECK_(strstr(err, "cannot read ") != NULL, "error: %s", err);
+		TEST_CHECK(fab_remove(&fabric_iscsi, &conf, err, sizeof(err)) != 0);
+		TEST_CHECK_(strstr(err, "cannot read ") != NULL, "error: %s", err);
+		TEST_CHECK(exists("iscsi/%s%s", W10, ""));
+		TEST_CHECK(lstat(state, &st) == 0 &&
+			   (i ? S_ISLNK(st.st_mode) : S_ISDIR(st.st_mode)));
+		TEST_ASSERT(remove(state) == 0);
+	}
+	fake_teardown();
+}
+
+/* More lines that format fmt makes than fit: refused before any change */
+static void state_overflow(const char *fmt)
+{
+	static char	text[8192];
+	size_t		n;
+	int		i;
+
+	fake_setup();
+	TEST_ASSERT(plan(CONF_TWO, &conf, err, sizeof(err)) == 0);
+	TEST_ASSERT_(fab_apply(&fabric_iscsi, &conf, err, sizeof(err)) == 0,
+		     "%s", err);
+	n = snprintf(text, sizeof(text), "iscsi " W10 "\n");
+	for (i = 0; i < FAB_MAX_TARGETS * 2 + 1; i++)
+		n += snprintf(text + n, sizeof(text) - n, fmt, i);
+	put_state(text);
+	conf.n_targets = 1;
+	TEST_CHECK(fab_apply(&fabric_iscsi, &conf, err, sizeof(err)) != 0);
+	TEST_CHECK_(strstr(err, "cannot read ") != NULL, "error: %s", err);
+	TEST_CHECK(fab_remove(&fabric_iscsi, &conf, err, sizeof(err)) != 0);
+	TEST_CHECK(exists("iscsi/%s%s", W10, ""));
+	TEST_CHECK(exists("iscsi/%s%s", W30, ""));
+	TEST_CHECK(!strcmp(state_text(), text));
+	fake_teardown();
+}
+
+void test_state_overflow_changes_nothing(void)
+{
+	state_overflow("other t%d\n");
+	state_overflow("iscsi " BASE ".t%d\n");
+}
+
+/* A repeated line is one target, not one more towards the limit */
+void test_state_duplicate_lines(void)
+{
+	static char	text[8192];
+	size_t		n = 0;
+	int		i;
+
+	fake_setup();
+	TEST_ASSERT(plan(CONF_TWO, &conf, err, sizeof(err)) == 0);
+	TEST_ASSERT_(fab_apply(&fabric_iscsi, &conf, err, sizeof(err)) == 0,
+		     "%s", err);
+	for (i = 0; i < FAB_MAX_TARGETS * 2; i++)
+		n += snprintf(text + n, sizeof(text) - n, "iscsi " W10 "\n");
+	snprintf(text + n, sizeof(text) - n, "iscsi " W30 "\n");
+	put_state(text);
+	conf.n_targets = 0;
+	TEST_CHECK_(fab_remove(&fabric_iscsi, &conf, err, sizeof(err)) == 0,
+		    "%s", err);
+	TEST_CHECK(!exists("iscsi/%s%s", W10, ""));
+	TEST_CHECK(!exists("iscsi/%s%s", W30, ""));
+	fake_teardown();
+}
+
+/*
+ * Old targets that can't be removed plus the configured ones are more than
+ * fit: refused, as the next run couldn't read the file
+ */
+void test_state_write_overflow(void)
+{
+	static char	text[8192];
+	char		p[1024];
+	size_t		n = 0;
+	int		i;
+
+	fake_setup();
+	TEST_ASSERT(plan(CONF_TWO, &conf, err, sizeof(err)) == 0);
+	for (i = 0; i < FAB_MAX_TARGETS * 2 - 1; i++) {
+		n += snprintf(text + n, sizeof(text) - n, "iscsi " BASE ".t%d\n", i);
+		/* A symlink keeps rmdir from removing the target */
+		snprintf(p, sizeof(p), "d=%s/iscsi/" BASE ".t%d; mkdir -p $d && ln -s x $d/busy",
+			 cfs_root, i);
+		TEST_ASSERT(system(p) == 0);
+	}
+	put_state(text);
+	TEST_CHECK(fab_apply(&fabric_iscsi, &conf, err, sizeof(err)) != 0);
+	TEST_CHECK_(strstr(err, "cannot write ") != NULL, "error: %s", err);
+	TEST_CHECK(!exists("iscsi/%s%s", W10, ""));
+	TEST_CHECK(!strcmp(state_text(), text));
+
+	/* One target fewer fits */
+	conf.n_targets = 1;
+	TEST_CHECK_(fab_apply(&fabric_iscsi, &conf, err, sizeof(err)) == 0,
+		    "%s", err);
+	TEST_CHECK(exists("iscsi/%s%s", W10, ""));
+	fake_teardown();
+}
+
+/* A target that can't be recorded is not left behind unowned */
+void test_unrecorded_target_is_removed(void)
+{
+	char	p[600];
+
+	fake_setup();
+	plan_fc();
+	fakefc_block_state = 1;
+	TEST_CHECK(fab_apply(&fabric_fakefc, &conf, err, sizeof(err)) != 0);
+	fakefc_block_state = 0;
+	TEST_CHECK_(strstr(err, "cannot write ") != NULL, "error: %s", err);
+	TEST_CHECK(!exists("fakefc/%s%s", FC_B, ""));
+	TEST_CHECK_(!strcmp(state_text(), "fakefc " FC_A "\n"),
+		    "state: %s", state_text());
+
+	/* So the next apply creates and records it */
+	snprintf(p, sizeof(p), "%s.tmp", state);
+	TEST_ASSERT(rmdir(p) == 0);
+	TEST_CHECK_(fab_apply(&fabric_fakefc, &conf, err, sizeof(err)) == 0,
+		    "%s", err);
+	TEST_CHECK_(!strcmp(state_text(), "fakefc " FC_A "\nfakefc " FC_B "\n"),
+		    "state: %s", state_text());
+	fake_teardown();
+}
+
+/* Allowed network is iSCSI's: another fabric neither loads nor records it */
+void test_other_fabric_leaves_firewall(void)
+{
+	fake_setup();
+	TEST_ASSERT(plan(CONF_NET, &conf, err, sizeof(err)) == 0);
+	strcpy(conf.targets[0].wwn, FC_A);
+	nft_log();
+	put_state("nft mhvtl_fabrics\n");
+	TEST_ASSERT_(fab_apply(&fabric_fakefc, &conf, err, sizeof(err)) == 0,
+		     "%s", err);
+	TEST_ASSERT_(fab_apply(&fabric_fakefc, &conf, err, sizeof(err)) == 0,
+		     "%s", err);
+	TEST_CHECK_(!strcmp(state_text(), "nft mhvtl_fabrics\nfakefc " FC_A "\n"),
+		    "state: %s", state_text());
+	TEST_CHECK_(fab_remove(&fabric_fakefc, &conf, err, sizeof(err)) == 0,
+		    "%s", err);
+	TEST_CHECK_(!strcmp(state_text(), "nft mhvtl_fabrics\n"),
+		    "state: %s", state_text());
+	TEST_CHECK_(!strstr(nft_log(), "ARGS"), "nft was called");
+	fake_teardown();
+}
+
 TEST_LIST = {
 	{ "parse_full", test_parse_full },
 	{ "parse_field_names_are_loose", test_parse_field_names_are_loose },
@@ -1839,5 +2232,16 @@ TEST_LIST = {
 	{ "apply_fails_without_firewall", test_apply_fails_without_firewall },
 	{ "no_networks_no_nft", test_no_networks_no_nft },
 	{ "state_records_firewall_first", test_state_records_firewall_first },
+	{ "state_keeps_other_fabrics", test_state_keeps_other_fabrics },
+	{ "state_owns_only_created_targets", test_state_owns_only_created_targets },
+	{ "apply_refuses_foreign_target", test_apply_refuses_foreign_target },
+	{ "apply_refuses_late_foreign_target", test_apply_refuses_late_foreign_target },
+	{ "state_skips_malformed_line", test_state_skips_malformed_line },
+	{ "unreadable_state_is_kept", test_unreadable_state_is_kept },
+	{ "state_overflow_changes_nothing", test_state_overflow_changes_nothing },
+	{ "state_duplicate_lines", test_state_duplicate_lines },
+	{ "state_write_overflow", test_state_write_overflow },
+	{ "unrecorded_target_is_removed", test_unrecorded_target_is_removed },
+	{ "other_fabric_leaves_firewall", test_other_fabric_leaves_firewall },
 	{ NULL, NULL }
 };

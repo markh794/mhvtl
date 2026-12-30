@@ -1,0 +1,20 @@
+== apply without tape31
+-- warnings
+fabrics.conf: iSCSI target 30 has no CHAP: any host claiming a listed Initiator name gets the tapes
+fabrics.conf: iSCSI target 10: iqn.2024-01.com.example:pbs1 and iqn.2024-01.com.example:pbs2 (target 10) share a CHAP secret, so either can pose as the other; give each initiator its own (RFC 7143 section 9.2.1)
+rc -1
+err backstore core/user_0/tape31 is not enabled after 0 s; is mhvtl_tcmu_handler running and the device's daemon started?
+-- ops
+-- tree
+core/
+core/user_0/
+core/user_0/lib10/
+core/user_0/lib10/enable = 1\n
+core/user_0/lib30/
+core/user_0/lib30/enable = 1\n
+core/user_0/tape11/
+core/user_0/tape11/enable = 1\n
+core/user_0/tape12/
+core/user_0/tape12/enable = 1\n
+core/user_0/tape31/
+-- stderr
