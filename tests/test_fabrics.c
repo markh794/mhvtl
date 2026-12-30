@@ -2050,8 +2050,8 @@ void test_unreadable_state_is_kept(void)
 	fake_teardown();
 }
 
-/* More lines of other fabrics than fit: refused before any change */
-void test_state_overflow_changes_nothing(void)
+/* More lines that format fmt makes than fit: refused before any change */
+static void state_overflow(const char *fmt)
 {
 	static char	text[8192];
 	size_t		n;
@@ -2063,7 +2063,7 @@ void test_state_overflow_changes_nothing(void)
 		     "%s", err);
 	n = snprintf(text, sizeof(text), "iscsi " W10 "\n");
 	for (i = 0; i < FAB_MAX_TARGETS * 2 + 1; i++)
-		n += snprintf(text + n, sizeof(text) - n, "other t%d\n", i);
+		n += snprintf(text + n, sizeof(text) - n, fmt, i);
 	put_state(text);
 	conf.n_targets = 1;
 	TEST_CHECK(fab_apply(&fabric_iscsi, &conf, err, sizeof(err)) != 0);
@@ -2072,6 +2072,69 @@ void test_state_overflow_changes_nothing(void)
 	TEST_CHECK(exists("iscsi/%s%s", W10, ""));
 	TEST_CHECK(exists("iscsi/%s%s", W30, ""));
 	TEST_CHECK(!strcmp(state_text(), text));
+	fake_teardown();
+}
+
+void test_state_overflow_changes_nothing(void)
+{
+	state_overflow("other t%d\n");
+	state_overflow("iscsi " BASE ".t%d\n");
+}
+
+/* A repeated line is one target, not one more towards the limit */
+void test_state_duplicate_lines(void)
+{
+	static char	text[8192];
+	size_t		n = 0;
+	int		i;
+
+	fake_setup();
+	TEST_ASSERT(plan(CONF_TWO, &conf, err, sizeof(err)) == 0);
+	TEST_ASSERT_(fab_apply(&fabric_iscsi, &conf, err, sizeof(err)) == 0,
+		     "%s", err);
+	for (i = 0; i < FAB_MAX_TARGETS * 2; i++)
+		n += snprintf(text + n, sizeof(text) - n, "iscsi " W10 "\n");
+	snprintf(text + n, sizeof(text) - n, "iscsi " W30 "\n");
+	put_state(text);
+	conf.n_targets = 0;
+	TEST_CHECK_(fab_remove(&fabric_iscsi, &conf, err, sizeof(err)) == 0,
+		    "%s", err);
+	TEST_CHECK(!exists("iscsi/%s%s", W10, ""));
+	TEST_CHECK(!exists("iscsi/%s%s", W30, ""));
+	fake_teardown();
+}
+
+/*
+ * Old targets that can't be removed plus the configured ones are more than
+ * fit: refused, as the next run couldn't read the file
+ */
+void test_state_write_overflow(void)
+{
+	static char	text[8192];
+	char		p[1024];
+	size_t		n = 0;
+	int		i;
+
+	fake_setup();
+	TEST_ASSERT(plan(CONF_TWO, &conf, err, sizeof(err)) == 0);
+	for (i = 0; i < FAB_MAX_TARGETS * 2 - 1; i++) {
+		n += snprintf(text + n, sizeof(text) - n, "iscsi " BASE ".t%d\n", i);
+		/* A symlink keeps rmdir from removing the target */
+		snprintf(p, sizeof(p), "d=%s/iscsi/" BASE ".t%d; mkdir -p $d && ln -s x $d/busy",
+			 cfs_root, i);
+		TEST_ASSERT(system(p) == 0);
+	}
+	put_state(text);
+	TEST_CHECK(fab_apply(&fabric_iscsi, &conf, err, sizeof(err)) != 0);
+	TEST_CHECK_(strstr(err, "cannot write ") != NULL, "error: %s", err);
+	TEST_CHECK(!exists("iscsi/%s%s", W10, ""));
+	TEST_CHECK(!strcmp(state_text(), text));
+
+	/* One target fewer fits */
+	conf.n_targets = 1;
+	TEST_CHECK_(fab_apply(&fabric_iscsi, &conf, err, sizeof(err)) == 0,
+		    "%s", err);
+	TEST_CHECK(exists("iscsi/%s%s", W10, ""));
 	fake_teardown();
 }
 
@@ -2176,6 +2239,8 @@ TEST_LIST = {
 	{ "state_skips_malformed_line", test_state_skips_malformed_line },
 	{ "unreadable_state_is_kept", test_unreadable_state_is_kept },
 	{ "state_overflow_changes_nothing", test_state_overflow_changes_nothing },
+	{ "state_duplicate_lines", test_state_duplicate_lines },
+	{ "state_write_overflow", test_state_write_overflow },
 	{ "unrecorded_target_is_removed", test_unrecorded_target_is_removed },
 	{ "other_fabric_leaves_firewall", test_other_fabric_leaves_firewall },
 	{ NULL, NULL }

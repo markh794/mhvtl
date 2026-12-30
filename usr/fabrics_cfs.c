@@ -491,8 +491,8 @@ static int is_owned(const struct owned *o, const char *wwn)
  * they are, so applying or removing one fabric never forgets another's
  * targets. The nftables table filters iSCSI portals, so its line belongs
  * to iSCSI. No file is an empty state; -1 with errno set when there is one
- * that can't be read to its end or has more lines of other fabrics than
- * fit: rewriting it would lose them.
+ * that can't be read to its end or has more targets of ops, or lines of
+ * other fabrics, than fit: rewriting it would lose them.
  */
 static int state_read(const struct fabric_ops *ops, struct owned *o)
 {
@@ -513,8 +513,12 @@ static int state_read(const struct fabric_ops *ops, struct owned *o)
 		    sscanf(line, "%31s %223s", fabric, wwn) != 2)
 			continue;
 		if (!strcmp(fabric, ops->name)) {
-			if (o->n < STATE_MAX && ops->valid_wwn(wwn))
+			if (!ops->valid_wwn(wwn) || is_owned(o, wwn))
+				continue;
+			if (o->n < STATE_MAX)
 				strcpy(o->wwn[o->n++], wwn);
+			else
+				e = EOVERFLOW;
 		} else if (ops == &fabric_iscsi && !strcmp(fabric, "nft") &&
 			   !strcmp(wwn, FAB_NFT_TABLE)) {
 			o->fw = 1;
@@ -544,14 +548,15 @@ static int target_exists(const struct fabric_ops *ops, const char *wwn)
  * ops->own_existing), plus any owned target that is still in configfs
  * although it should be gone, so a later remove retries it, whether the
  * nftables table may be loaded, and the other fabrics' lines. conf may be
- * NULL: no target configured.
+ * NULL: no target configured. Fails rather than write more targets than
+ * state_read() takes.
  */
 static int state_write(const struct fabric_ops *ops, const struct fab_conf *conf,
 		       const struct owned *old, int fw)
 {
 	char	 tmp[PATHLEN];
 	FILE	*fp;
-	int	 i;
+	int	 i, n = 0;
 
 	if (mkpath(tmp, "%s.tmp", fab_state_path))
 		return -1;
@@ -566,14 +571,23 @@ static int state_write(const struct fabric_ops *ops, const struct fab_conf *conf
 		fprintf(fp, "%s\n", old->other[i]);
 	for (i = 0; conf && i < conf->n_targets; i++)
 		if (ops->own_existing ||
-		    (old && is_owned(old, conf->targets[i].wwn)))
+		    (old && is_owned(old, conf->targets[i].wwn))) {
 			fprintf(fp, "%s %s\n", ops->name, conf->targets[i].wwn);
+			n++;
+		}
 	for (i = 0; old && i < old->n; i++)
 		if ((!conf || !conf_has_wwn(conf, old->wwn[i])) &&
-		    target_exists(ops, old->wwn[i]))
+		    target_exists(ops, old->wwn[i])) {
 			fprintf(fp, "%s %s\n", ops->name, old->wwn[i]);
+			n++;
+		}
 	if (fclose(fp))
 		return -1;
+	if (n > STATE_MAX) {
+		unlink(tmp);
+		errno = EOVERFLOW;
+		return -1;
+	}
 	return rename(tmp, fab_state_path);
 }
 
