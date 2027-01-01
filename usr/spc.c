@@ -404,6 +404,28 @@ uint8_t resp_spc_pri(uint8_t *cdb, struct mhvtl_ds *dbuf_p) {
 		dbuf_p->sz = 8;
 		break;
 	case 3: /* READ FULL STATUS */
+		/* One registrant at most: its key, whether it holds the reservation,
+		 * and a SAS TransportID of 24 bytes */
+		put_unaligned_be32(SPR_Reservation_Generation, &buf[0]);
+		if (!SPR_Reservation_Key) {
+			dbuf_p->sz = 8;
+			break;
+		}
+		if (alloc_len < 56) {
+			buf[7]	   = 48;
+			dbuf_p->sz = alloc_len < 8 ? alloc_len : 8;
+			break;
+		}
+		buf[7] = 48;
+		put_unaligned_be64(SPR_Reservation_Key, &buf[8]);
+		if (SPR_Reservation_Type) {
+			buf[20] = 0x01; /* R_HOLDER */
+			buf[21] = SPR_Reservation_Type;
+		}
+		put_unaligned_be32(24, &buf[28]);
+		buf[32]	   = 0x06; /* protocol identifier: SAS */
+		dbuf_p->sz = 56;
+		break;
 	default:
 		sd.byte0		 = SKSV | CD;
 		sd.field_pointer = 1;
@@ -1071,7 +1093,7 @@ static int rsoc_service_actions(struct lu_phy_attr *lu, uint8_t op,
 
 	switch (op) {
 	case PERSISTENT_RESERVE_IN:
-		for (a = 0; a <= 2; a++) /* READ KEYS to REPORT CAPABILITIES */
+		for (a = 0; a <= 3; a++) /* READ KEYS to READ FULL STATUS */
 			sa[n++] = a;
 		break;
 	case PERSISTENT_RESERVE_OUT:
